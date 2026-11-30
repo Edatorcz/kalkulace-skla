@@ -1,0 +1,69 @@
+name: Sestavení pro Windows
+
+on:
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Instalace závislostí
+        run: pip install -r requirements.txt pyinstaller pytest
+
+      - name: Testy
+        run: python -m pytest -q
+
+      - name: Verze
+        id: ver
+        shell: pwsh
+        run: |
+          $v = (python -c "import sklova; print(sklova.__version__)").Trim()
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: PyInstaller
+        run: pyinstaller --noconfirm --distpath dist --workpath build packaging/KalkulaceSkla.spec
+
+      - name: Instalátor (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" packaging\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Přenosná verze (zip)
+        shell: pwsh
+        run: |
+          Copy-Item dist\KalkulaceSkla dist\portable\KalkulaceSkla -Recurse
+          Set-Content dist\portable\KalkulaceSkla\portable.txt "Přenosná verze: nastavení, databáze a zakázkové listy se ukládají do této složky."
+          Compress-Archive dist\portable\KalkulaceSkla "dist\KalkulaceSkla-portable-${{ steps.ver.outputs.version }}.zip"
+          Get-ChildItem dist -File | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KalkulaceSkla-${{ steps.ver.outputs.version }}
+          path: |
+            dist/KalkulaceSkla-Setup-*.exe
+            dist/KalkulaceSkla-portable-*.zip
+
+      - name: Přiložit soubory k vydání (release)
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/KalkulaceSkla-Setup-*.exe
+            dist/KalkulaceSkla-portable-*.zip

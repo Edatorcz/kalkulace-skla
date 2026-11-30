@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+*.spec
+!packaging/KalkulaceSkla.spec
+.pytest_cache/
+Zakázkové Listy/
+wheels/
