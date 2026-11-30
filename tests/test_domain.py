@@ -374,3 +374,26 @@ def test_zoom_qss():
     finally:
         theme.ZOOM = 1.0
     assert theme.step_zoom(1) == 1.1 and theme.step_zoom(0) == 1.0
+
+
+def test_rounded_corners_and_arcs():
+    import math
+    from sklova.shapes import build, custom, corner_info
+    g = build("rect", {"w": 100, "h": 50}, {0: 10, 1: 10, 2: 10, 3: 10})
+    assert g.valid and g.name.endswith("zaoblenými rohy")
+    assert abs(g.area - (5000 - (400 - 100 * math.pi))) < 1          # 4 rohy po čtvrtkruhu
+    assert abs(g.perimeter - (300 - 80 + 20 * math.pi)) < 0.5
+    assert [s.label for s in g.sides] == ["A", "B", "C", "D"]
+    assert g.bbox[2:] == (100, 50)
+    assert not build("rect", {"w": 100, "h": 50}, {1: 30, 2: 30}).valid   # strana B 50 < 30 + 30
+    # oblouk nahoře: horní rohy u oblouku zaoblit nejdou
+    assert [ok for _, _, ok in corner_info(build("arch", {"w": 80, "hs": 100, "ha": 20}))] == [True, True, False, False]
+    sq = [(0, 0), (100, 0), (100, 50), (0, 50)]
+    out = custom(sq, [0, 0, 10, 0]); inn = custom(sq, [0, 0, -10, 0])
+    assert out.valid and inn.valid and out.bbox[3] == 60 and inn.bbox[3] == 50
+    assert abs((out.area - 5000) - (5000 - inn.area)) < 1 and out.area > 5600
+    semi = custom(sq, [0, 25, 0, 0])                                    # půlkruh na pravé straně
+    assert abs(semi.area - (5000 + math.pi * 25 ** 2 / 2)) < 5
+    assert custom(sq, [0, 0, 0, 0], [5, 5, 5, 5]).valid
+    assert not custom(sq, [0, 0, 10, 0], [0, 0, 5, 0]).valid           # rádius vedle oblouku
+    assert not custom([(0, 0), (100, 0), (0, 50), (100, 50)]).valid    # kříží se

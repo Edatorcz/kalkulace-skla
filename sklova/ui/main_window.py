@@ -242,7 +242,9 @@ class MainWindow(QMainWindow):
             Step("Přidání skla do zakázky",
                  "Vyberte materiál a klikněte na <b>Přidat do zakázky</b> (nebo na řádek dvakrát). "
                  "Pak zvolíte <b>tvar skla</b> – obdélník, kruh, trojúhelník, lichoběžník, zkosený roh, "
-                 "oblouk nebo <b>vlastní tvar</b> nakreslený do mřížky – a vyplníte rozměry stran. "
+                 "oblouk nebo <b>vlastní tvar</b> – a vyplníte rozměry stran. Rohy jde <b>zaoblit</b> (rádius v mm). "
+                 "Vlastní tvar nakreslíte do mřížky: strany mohou být rovné i <b>obloukové</b> a každý roh může mít "
+                 "vlastní rádius. "
                  "Plocha, obvod i cena se spočítají samy.",
                  lambda: self.add_mat_btn),
             Step("Zakázka",

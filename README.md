@@ -63,6 +63,8 @@ Lokální sestavení instalátoru: `pip install pyinstaller`,
 | **Barevné záložky** – záložka přebírá barvu položky, nebo jde obarvit ručně (pravé tlačítko na záložce) | – | ✓ nové |
 | **Víc oken** – zakázku jde otevřít ve zvláštním okně (pravé tlačítko na záložce, „Otevřít v novém okně“ na stránce zakázek, Ctrl+N) | – | ✓ nové |
 | **Přiblížení** – A− / A+ vpravo nahoře, 80–200 %, Ctrl + / Ctrl − / Ctrl 0, pamatuje si nastavení | – | ✓ nové |
+| **Zaoblené rohy** – u předvolených tvarů rádius (mm) pro všechny rohy nebo každý zvlášť | – | ✓ nové |
+| **Vlastní tvar z oblouků** – rovné i obloukové strany (ven/dovnitř), rádius v každém rohu, přichycení k vodorovné/svislé, Shift = po 15°, bod zadaný délkou a směrem, vložení a mazání bodů | – | ✓ nové |
 | **Zakázkové listy** – přehled vystavených listů (hledání, filtr podle roku), otevření PDF, **úprava** (zakázka se načte zpět a list se uloží pod stejným číslem), smazání do Koše | – | ✓ nové |
 | **Přenos dat mezi počítači** – export ceníků, zakázkových listů, nastavení a rozpracované zakázky do souboru `.sklova`; import s výběrem po položkách, zobrazením rozdílů (např. „Kč/m² 550 → 599“), listy do složky „Importováno …“; soubor jde otevřít dvojklikem | – | ✓ nové |
 | Úprava ceníků materiálů, úkonů a vrstvení (neuložené změny zvýrazněné žlutě) | ✓ (pořadí číslem) | ✓ + barvy řádků, pořadí přetažením |
