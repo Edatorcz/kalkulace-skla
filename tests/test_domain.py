@@ -325,3 +325,26 @@ def test_transfer_export_import(tmp_path):
     apply_import(pkg2, ch, dbb, sb)
     assert any(x.material_price_m2 == 999 and x.color == "blue" for x in dbb.materials())
     assert all(i.status == SAME for i in read_package(pkg_path, dbb, sb, "portrait").group("materials"))
+
+
+def test_drafts_save_load_rename_delete(tmp_path, monkeypatch):
+    from sklova import drafts
+    monkeypatch.setattr(drafts, "user_dir", lambda: tmp_path)
+    o = _sample_order()
+    did = drafts.save_draft(o, "Novák – kuchyň")
+    d = drafts.load_draft(did)
+    assert d.name == "Novák – kuchyň" and d.pieces == 4 and d.positions == 2
+    assert d.total_with_dph == pytest.approx(round(o.total_with_dph, 2))
+    r = order_from_dict(d.data, CATALOGUE, LAYERS)
+    assert drafts.snapshot(r) == drafts.snapshot(o)       # po načtení beze změn
+    r.lists[0].order_count = 3
+    assert drafts.snapshot(r) != drafts.snapshot(o)
+    created = d.created
+    drafts.save_draft(r, "Novák – kuchyň", did)            # přepsání zachová datum vytvoření
+    assert drafts.load_draft(did).created == created and drafts.load_draft(did).pieces == 5
+    drafts.save_draft(Order(), "Prázdná")
+    assert [x.name for x in drafts.list_drafts()][0] == "Prázdná"
+    drafts.rename_draft(did, "Novák – okna")
+    assert drafts.load_draft(did).name == "Novák – okna"
+    drafts.delete_draft(did)
+    assert drafts.load_draft(did) is None and len(drafts.list_drafts()) == 1

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSettings, Qt, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QPen, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QFileDialog, QMenu, QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QSplitter,
+from PySide6.QtWidgets import (QTabBar, QInputDialog, QFileDialog, QMenu, QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QSplitter,
                                QTabWidget, QLineEdit, QComboBox, QScrollArea, QMessageBox, QDialog, QSizePolicy)
 
 from .. import __version__
@@ -16,6 +16,11 @@ from . import theme
 from .admin import DphDialog, layers_editor, materials_editor, operations_editor
 from .circle import CircleDialog
 from .history_dialog import HistoryDialog
+from .drafts_dialog import DraftsDialog
+from .. import drafts as draft_store
+from ..history import OrderRecord
+from dataclasses import dataclass
+from datetime import datetime
 from .transfer_dialog import ExportDialog, ImportDialog
 from .. import config as app_config
 from ..transfer import EXTENSION, apply_import, read_package
@@ -37,7 +42,46 @@ def app_icon() -> QIcon:
     return QIcon(pm)
 
 
+@dataclass
+class Workspace:
+    """Jedna otevřená záložka se zakázkou."""
+    order: Order
+    name: str = ""
+    draft_id: str | None = None        # uložená rozpracovaná zakázka
+    saved: str = ""                    # otisk při posledním uložení
+    editing: OrderRecord | None = None # úprava vystaveného zakázkového listu
+
+    @property
+    def title(self) -> str:
+        if self.name:
+            return self.name
+        if self.editing is not None:
+            return f"Úprava listu č. {self.editing.number}"
+        return "Nová zakázka"
+
+    @property
+    def dirty(self) -> bool:
+        return draft_store.snapshot(self.order) != self.saved
+
+
 class MainWindow(QMainWindow):
+    # aktuální záložka – zbytek okna pracuje s self.order / self.editing jako dřív
+    @property
+    def order(self) -> Order:
+        return self.ws.order
+
+    @order.setter
+    def order(self, value: Order) -> None:
+        self.ws.order = value
+
+    @property
+    def editing(self):
+        return self.ws.editing
+
+    @editing.setter
+    def editing(self, value) -> None:
+        self.ws.editing = value
+
     def __init__(self, settings: Settings, db: Database):
         super().__init__()
         self.settings, self.db = settings, db
@@ -49,8 +93,8 @@ class MainWindow(QMainWindow):
         self.operations = db.operations()
         self.layers = db.layers()          # sdílený seznam – úpravy ceníku se hned promítnou do zakázky
         self.dph_values = db.dph_values()
-        self.order = Order(dph_value=self.dph_values[0] if self.dph_values else 0.0)
-        self.editing = None   # OrderRecord upravovaného zakázkového listu
+        self.workspaces: list[Workspace] = []
+        self.ws = self._new_workspace()
 
         root = QWidget(); self.setCentralWidget(root)
         v = QVBoxLayout(root); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
@@ -65,7 +109,12 @@ class MainWindow(QMainWindow):
 
         QShortcut(QKeySequence("Ctrl+F"), self, activated=lambda: (self.tabs.setCurrentIndex(0), self.search.setFocus()))
         QShortcut(QKeySequence("Ctrl+P"), self, activated=self._export)
-        self.refresh_order()
+        QShortcut(QKeySequence("Ctrl+S"), self, activated=self._save)
+        QShortcut(QKeySequence("Ctrl+O"), self, activated=self._open_drafts)
+        QShortcut(QKeySequence("Ctrl+T"), self, activated=lambda: self._add_tab(self._new_workspace()))
+        QShortcut(QKeySequence("Ctrl+W"), self, activated=lambda: self._close_tab(self.tabbar.currentIndex()))
+        self._add_tab(self.ws)
+        self._restore_tabs()
 
     # ------------------------------------------------------------------ UI
     def _build_header(self) -> QWidget:
@@ -116,6 +165,9 @@ class MainWindow(QMainWindow):
                  "Plocha, obvod i cena se spočítají samy.",
                  lambda: self.add_mat_btn),
             Step("Zakázka",
+                 "Nahoře jsou <b>záložky</b> – můžete mít otevřených víc zakázek najednou a přepínat mezi nimi "
+                 "(+ přidá novou). <b>Uložit</b> (Ctrl+S) zakázku uloží pod názvem, <b>Otevřít…</b> (Ctrl+O) "
+                 "ukáže uložené zakázky s náhledem. Tečka u názvu záložky znamená neuložené změny.<br><br>"
                  "Každá položka je karta. U kusu skla najdete:<br>"
                  "• <b>Úkony…</b> – řezání, vrtání, kalení a další práce<br>"
                  "• <b>Hrany…</b> – opracování hran po stranách; na nákresu skla pak svítí zeleně<br>"
@@ -223,10 +275,33 @@ class MainWindow(QMainWindow):
     def _build_order(self) -> QWidget:
         w = QWidget(); w.setObjectName("OrderCanvas")
         v = QVBoxLayout(w); v.setContentsMargins(20, 14, 20, 0); v.setSpacing(8)
+        # záložky otevřených zakázek
+        tabs_row = QHBoxLayout(); tabs_row.setSpacing(4)
+        self.tabbar = QTabBar()
+        self.tabbar.setObjectName("OrderTabs")
+        self.tabbar.setMovable(True)
+        self.tabbar.setExpanding(False); self.tabbar.setElideMode(Qt.ElideRight)
+        self.tabbar.setDocumentMode(True); self.tabbar.setDrawBase(False)
+        self.tabbar.currentChanged.connect(self._tab_changed)
+        self.tabbar.tabCloseRequested.connect(self._close_tab)
+        self.tabbar.tabBarDoubleClicked.connect(lambda i: self._rename_tab(i))
+        self.tabbar.tabMoved.connect(lambda a, b: self.workspaces.insert(b, self.workspaces.pop(a)))
+        plus = button("+", "step", "Nová zakázka (Ctrl+T)")
+        plus.clicked.connect(lambda: self._add_tab(self._new_workspace()))
+        tabs_row.addWidget(self.tabbar, 1); tabs_row.addWidget(plus)
+        v.addLayout(tabs_row)
         top = QHBoxLayout()
-        top.addWidget(label("Zakázka", "h1"))
+        self.order_title = label("Zakázka", "h1")
+        top.addWidget(self.order_title)
         self.order_info = label("", "muted"); top.addSpacing(8); top.addWidget(self.order_info)
         top.addStretch()
+        open_b = button("Otevřít…", "ghost", "Uložené rozpracované zakázky (Ctrl+O)")
+        open_b.clicked.connect(self._open_drafts)
+        self.save_btn = button("Uložit", "ghost", "Uložit rozpracovanou zakázku (Ctrl+S)")
+        self.save_btn.clicked.connect(self._save)
+        save_as = button("Uložit jako…", "ghost", "Uložit pod novým názvem")
+        save_as.clicked.connect(lambda: self._save(as_new=True))
+        top.addWidget(open_b); top.addWidget(self.save_btn); top.addWidget(save_as)
         self.edit_banner = label("", "amber")
         self.cancel_edit = button("Zrušit úpravy", "ghost", "Vyprázdnit zakázku a vrátit se k nové zakázce")
         self.cancel_edit.clicked.connect(self._cancel_edit)
@@ -402,6 +477,8 @@ class MainWindow(QMainWindow):
         for i, lst in enumerate(self.order.lists, start=1):
             self.cards.addWidget(self._card(i, lst))
         self.cards.addStretch()
+        if hasattr(self, "tabbar"):
+            self._update_tabs()
         self._update_totals()
 
     def _card(self, index: int, lst: OrderMaterialList) -> QWidget:
@@ -522,6 +599,7 @@ class MainWindow(QMainWindow):
     def _dph_changed(self) -> None:
         self.order.set_dph(self.dph_combo.currentData() or 0.0)
         self._update_totals()
+        self._update_tabs()
 
     def _edit_dph(self) -> None:
         dlg = DphDialog(self.db, self); dlg.exec()
@@ -561,9 +639,12 @@ class MainWindow(QMainWindow):
             return
         if self.editing is not None:
             self.statusBar().showMessage(f"Zakázkový list č. {self.editing.number} upraven: {path}", 15000)
-            self.editing = None
-            self.order.clear()
-            self.refresh_order()
+            # úprava listu je hotová – záložka se zavře (případný uložený koncept se smaže)
+            ws = self.ws
+            if ws.draft_id:
+                draft_store.delete_draft(ws.draft_id)
+            ws.saved = draft_store.snapshot(ws.order)
+            self._close_tab(self.workspaces.index(ws), ask=False)
         else:
             self.statusBar().showMessage(f"Zakázkový list uložen: {path}", 15000)
         if not self.settings.open_after_generate:
@@ -576,12 +657,13 @@ class MainWindow(QMainWindow):
         rec = dlg.result_edit
         if rec is None:
             return
-        if self.order.lists and QMessageBox.question(
-                self, "Upravit zakázkový list",
-                "Rozpracovaná zakázka se nahradí zakázkovým listem č. %s. Pokračovat?" % rec.number) != QMessageBox.Yes:
-            return
-        self.order = order_from_dict(rec.data, self.operations, self.layers)
-        self.editing = rec
+        for i, ws in enumerate(self.workspaces):   # už je otevřený v záložce
+            if ws.editing is not None and ws.editing.path == rec.path:
+                self.tabbar.setCurrentIndex(i)
+                return
+        ws = Workspace(order_from_dict(rec.data, self.operations, self.layers), editing=rec)
+        ws.saved = draft_store.snapshot(ws.order)
+        self._add_tab(ws)
         i = self.orient.findData(rec.orientation)
         if i >= 0:
             self.orient.setCurrentIndex(i)
@@ -615,10 +697,6 @@ class MainWindow(QMainWindow):
         dlg = ImportDialog(pkg, self)
         if dlg.exec() != QDialog.Accepted or not dlg.selected:
             return
-        wants_order = any(i.group == "current_order" for i in dlg.selected)
-        if wants_order and self.order.lists and QMessageBox.question(
-                self, "Import dat", "Importovaná rozpracovaná zakázka nahradí tu vaši. Pokračovat?") != QMessageBox.Yes:
-            dlg.selected = [i for i in dlg.selected if i.group != "current_order"]
         res = apply_import(pkg, dlg.selected, self.db, self.settings)
         if res.settings_changed:
             self.settings = app_config.load(self.settings.config_path)
@@ -628,9 +706,9 @@ class MainWindow(QMainWindow):
         self._fill_dph()
         self._reload_catalogue()
         if res.current_order:
-            self.order = order_from_dict(res.current_order, self.operations, self.layers)
-            self.editing = None
-            self.refresh_order()
+            ws = Workspace(order_from_dict(res.current_order, self.operations, self.layers),
+                           name=f"Import – {pkg.manifest.get('from') or 'zakázka'}")
+            self._add_tab(ws)
         self._update_totals()
         QMessageBox.information(self, "Import dat", "Hotovo – " + res.summary() + ".")
 
@@ -638,9 +716,187 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Zrušit úpravy",
                                 f"Zahodit úpravy zakázkového listu č. {self.editing.number}? "
                                 "Původní list zůstane beze změny.") == QMessageBox.Yes:
-            self.editing = None
-            self.order.clear()
-            self.refresh_order()
+            ws = self.ws
+            ws.saved = draft_store.snapshot(ws.order)
+            if ws.draft_id:
+                draft_store.delete_draft(ws.draft_id)
+            self._close_tab(self.workspaces.index(ws), ask=False)
+
+    # ------------------------------------------------------------ záložky a rozpracované zakázky
+    def _new_workspace(self) -> Workspace:
+        ws = Workspace(Order(dph_value=self.dph_values[0] if self.dph_values else 0.0))
+        ws.saved = draft_store.snapshot(ws.order)
+        return ws
+
+    def _add_tab(self, ws: Workspace) -> None:
+        if ws not in self.workspaces:
+            self.workspaces.append(ws)
+            self.tabbar.blockSignals(True)
+            idx = self.tabbar.addTab(ws.title)
+            self.tabbar.setTabButton(idx, QTabBar.RightSide, self._tab_close_button(ws))
+            self.tabbar.blockSignals(False)
+        self.tabbar.setCurrentIndex(self.workspaces.index(ws))
+        self._tab_changed(self.workspaces.index(ws))
+
+    def _tab_close_button(self, ws: Workspace):
+        b = button("×", "tabclose", "Zavřít zakázku (Ctrl+W)")
+        b.clicked.connect(lambda: self._close_tab(self.workspaces.index(ws)) if ws in self.workspaces else None)
+        return b
+
+    def _tab_changed(self, i: int) -> None:
+        if not (0 <= i < len(self.workspaces)):
+            return
+        self.ws = self.workspaces[i]
+        if self.ws.order.dph_value in self.dph_values:
+            self.dph_combo.blockSignals(True)
+            self.dph_combo.setCurrentIndex(self.dph_values.index(self.ws.order.dph_value))
+            self.dph_combo.blockSignals(False)
+        self.refresh_order()
+
+    def _update_tabs(self) -> None:
+        for i, ws in enumerate(self.workspaces):
+            self.tabbar.setTabText(i, ("● " if ws.dirty else "") + ws.title)
+            self.tabbar.setTabToolTip(i, ws.title + (" – neuložené změny" if ws.dirty else ""))
+        self.order_title.setText(self.ws.title)
+        self.setWindowTitle(f"{self.ws.title} – Kalkulace skla")
+
+    def _close_tab(self, i: int, ask: bool = True) -> bool:
+        if not (0 <= i < len(self.workspaces)):
+            return False
+        ws = self.workspaces[i]
+        if ask and ws.dirty and not self._confirm_unsaved(ws):
+            return False
+        self.workspaces.pop(i)
+        self.tabbar.blockSignals(True)
+        self.tabbar.removeTab(i)
+        self.tabbar.blockSignals(False)
+        if not self.workspaces:
+            ws_new = self._new_workspace()
+            self.workspaces.append(ws_new)
+            self.tabbar.blockSignals(True)
+            idx = self.tabbar.addTab("")
+            self.tabbar.setTabButton(idx, QTabBar.RightSide, self._tab_close_button(ws_new))
+            self.tabbar.blockSignals(False)
+        self._tab_changed(self.tabbar.currentIndex())
+        return True
+
+    def _confirm_unsaved(self, ws: Workspace) -> bool:
+        """Zeptá se na neuložené změny. Vrací False, pokud uživatel akci zrušil."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Neuložené změny")
+        box.setText(f"Zakázka „{ws.title}“ má neuložené změny.")
+        box.setInformativeText("Chcete ji uložit mezi rozpracované zakázky?")
+        save = box.addButton("Uložit", QMessageBox.AcceptRole)
+        discard = box.addButton("Neukládat", QMessageBox.DestructiveRole)
+        box.addButton("Zrušit", QMessageBox.RejectRole)
+        box.setDefaultButton(save)
+        box.exec()
+        if box.clickedButton() is save:
+            return self._save_ws(ws)
+        return box.clickedButton() is discard
+
+    def _ask_name(self, ws: Workspace, title: str) -> str | None:
+        default = ws.name or (f"Úprava listu č. {ws.editing.number}" if ws.editing is not None
+                              else f"Zakázka {datetime.now():%d.%m. %H:%M}")
+        name, ok = QInputDialog.getText(self, title, "Název zakázky (např. zákazník a místo):", text=default)
+        return name.strip() if ok and name.strip() else None
+
+    def _save(self, as_new: bool = False) -> None:
+        self._save_ws(self.ws, as_new)
+
+    def _save_ws(self, ws: Workspace, as_new: bool = False) -> bool:
+        if not ws.order.lists and not ws.draft_id:
+            self.statusBar().showMessage("Prázdnou zakázku není co ukládat.", 5000)
+            return True
+        if ws.draft_id is None or as_new:
+            name = self._ask_name(ws, "Uložit jako" if as_new else "Uložit zakázku")
+            if name is None:
+                return False
+            ws.name = name
+            if as_new:
+                ws.draft_id = None
+        ws.draft_id = draft_store.save_draft(ws.order, ws.name, ws.draft_id,
+                                             str(ws.editing.path) if ws.editing is not None else None)
+        ws.saved = draft_store.snapshot(ws.order)
+        self._update_tabs()
+        self.statusBar().showMessage(f"Zakázka „{ws.name}“ uložena.", 6000)
+        return True
+
+    def _rename_tab(self, i: int) -> None:
+        if not (0 <= i < len(self.workspaces)):
+            return
+        ws = self.workspaces[i]
+        name, ok = QInputDialog.getText(self, "Přejmenovat zakázku", "Název zakázky:", text=ws.title)
+        if ok and name.strip():
+            ws.name = name.strip()
+            if ws.draft_id:
+                draft_store.rename_draft(ws.draft_id, ws.name)
+            self._update_tabs()
+
+    def _open_drafts(self) -> None:
+        open_ids = {ws.draft_id for ws in self.workspaces if ws.draft_id}
+        dlg = DraftsDialog(open_ids, self)
+        accepted = dlg.exec() == QDialog.Accepted
+        for ws in self.workspaces:  # přejmenování / smazání na stránce
+            if ws.draft_id in getattr(dlg, "renamed", {}):
+                ws.name = dlg.renamed[ws.draft_id]
+            if ws.draft_id in getattr(dlg, "deleted", set()):
+                ws.draft_id = None
+                ws.saved = ""   # už není uložená
+        self._update_tabs()
+        if not accepted:
+            return
+        if dlg.new_order:
+            self._add_tab(self._new_workspace())
+            return
+        if dlg.chosen is not None:
+            self._open_draft(dlg.chosen.id)
+
+    def _open_draft(self, draft_id: str, activate: bool = True) -> None:
+        for i, ws in enumerate(self.workspaces):
+            if ws.draft_id == draft_id:
+                if activate:
+                    self.tabbar.setCurrentIndex(i)
+                return
+        d = draft_store.load_draft(draft_id)
+        if d is None:
+            return
+        editing = None
+        if d.editing_path:
+            from ..history import list_orders
+            editing = next((r for r in list_orders(self.settings) if str(r.path) == d.editing_path), None)
+        ws = Workspace(order_from_dict(d.data, self.operations, self.layers), d.name, d.id, editing=editing)
+        ws.saved = draft_store.snapshot(ws.order)
+        # prázdnou nepoužitou záložku nahradit
+        cur = self.ws
+        if not cur.order.lists and not cur.draft_id and cur.editing is None and len(self.workspaces) == 1:
+            self.workspaces = []
+            self.tabbar.blockSignals(True); self.tabbar.removeTab(0); self.tabbar.blockSignals(False)
+        self._add_tab(ws)
+
+    def _restore_tabs(self) -> None:
+        s = QSettings("SKLOVA", "KalkulaceSkla")
+        ids = s.value("open_drafts", []) or []
+        if isinstance(ids, str):
+            ids = [ids]
+        active = s.value("active_draft", "")
+        for draft_id in ids:
+            self._open_draft(draft_id, activate=False)
+        for i, ws in enumerate(self.workspaces):
+            if ws.draft_id and ws.draft_id == active:
+                self.tabbar.setCurrentIndex(i)
+
+    def closeEvent(self, e) -> None:
+        for ws in list(self.workspaces):
+            if ws.dirty and (ws.order.lists or ws.draft_id):
+                self.tabbar.setCurrentIndex(self.workspaces.index(ws))
+                if not self._confirm_unsaved(ws):
+                    e.ignore()
+                    return
+        s = QSettings("SKLOVA", "KalkulaceSkla")
+        s.setValue("open_drafts", [ws.draft_id for ws in self.workspaces if ws.draft_id])
+        s.setValue("active_draft", self.ws.draft_id or "")
+        e.accept()
 
     def _about(self) -> None:
         QMessageBox.about(self, "O aplikaci",

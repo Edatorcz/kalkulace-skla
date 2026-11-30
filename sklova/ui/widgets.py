@@ -159,7 +159,9 @@ class GlassPane(QWidget):
         self.set_geom(polygon("Obdélník", [(0, 0), (w, 0), (w, h), (0, h)]), lit, has_sides)
 
     def set_geom(self, geom: ShapeGeom | None, lit: set[str] | None = None, has_sides: bool = True) -> None:
-        self.geom = geom if geom is not None and geom.sides else None
+        if geom is None or not geom.sides:   # sklo zadané jen plochou → čárkovaný rámeček s „m²“
+            geom, has_sides = polygon("", [(0, 0), (140, 0), (140, 100), (0, 100)]), False
+        self.geom = geom
         self.lit = lit or set()
         self.has_sides = has_sides and self.geom is not None
         self.update()

@@ -172,6 +172,14 @@ QComboBox QAbstractItemView::item:selected, QComboBox QAbstractItemView::item:ho
     background: @EDGE_TINT; color: @INK; }
 
 QTabWidget::pane { border: none; }
+QTabBar#OrderTabs::tab { background: transparent; border: 1px solid transparent; border-bottom: none;
+    border-top-left-radius: 6px; border-top-right-radius: 6px; padding: 6px 10px 6px 12px;
+    margin-right: 2px; color: @MUTED; max-width: 220px; }
+QTabBar#OrderTabs::tab:selected { background: @SURFACE; border-color: @RULE; color: @INK; font-weight: 600; }
+QTabBar#OrderTabs::tab:hover:!selected { background: @EDGE_TINT; color: @INK; }
+QPushButton[kind="tabclose"] { background: transparent; border: none; border-radius: 9px; color: @MUTED;
+    padding: 0px; min-width: 18px; max-width: 18px; min-height: 18px; max-height: 18px; font-size: 12pt; }
+QPushButton[kind="tabclose"]:hover { background: @DANGER_TINT; color: @DANGER; }
 QTabBar::tab {
     background: transparent; border: none; border-bottom: 2px solid transparent;
     padding: 7px 14px; color: @MUTED;

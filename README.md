@@ -4,9 +4,7 @@ Desktopová aplikace pro rychlou cenovou kalkulaci sklenářských zakázek – 
 aplikace **SklovaCalculator** (C# / WPF / .NET Framework 4.8, databáze MS Access) do
 **Pythonu + Qt (PySide6)** s novým vzhledem. Všechny funkce původní aplikace zůstaly zachovány.
 
-
 Světlý a tmavý režim – přepínač vpravo nahoře (volba se pamatuje, poprvé podle nastavení Windows).
-
 
 ## Instalace (pro uživatele)
 
@@ -61,6 +59,7 @@ Lokální sestavení instalátoru: `pip install pyinstaller`,
 | Sazby DPH (výběr, přidání, smazání), součty bez DPH / DPH / s DPH | ✓ | ✓ |
 | Barva položky (podbarvení karty v zakázce i řádků v zakázkovém listu) | – | ✓ nové |
 | Export zakázkového listu do PDF (A6 – na výšku nebo na šířku, volba vedle tlačítka exportu), číslování 1, 2, 3… nebo datem, složka po letech, automatické otevření | QuestPDF | ReportLab |
+| **Rozpracované zakázky** – víc zakázek otevřených v záložkách, uložení pod názvem (Ctrl+S), stránka s náhledy uložených zakázek (Ctrl+O), přejmenování, smazání, dotaz na neuložené změny, otevřené záložky se obnoví při dalším spuštění | – | ✓ nové |
 | **Zakázkové listy** – přehled vystavených listů (hledání, filtr podle roku), otevření PDF, **úprava** (zakázka se načte zpět a list se uloží pod stejným číslem), smazání do Koše | – | ✓ nové |
 | **Přenos dat mezi počítači** – export ceníků, zakázkových listů, nastavení a rozpracované zakázky do souboru `.sklova`; import s výběrem po položkách, zobrazením rozdílů (např. „Kč/m² 550 → 599“), listy do složky „Importováno …“; soubor jde otevřít dvojklikem | – | ✓ nové |
 | Úprava ceníků materiálů, úkonů a vrstvení (neuložené změny zvýrazněné žlutě) | ✓ (pořadí číslem) | ✓ + barvy řádků, pořadí přetažením |
@@ -70,9 +69,7 @@ Vzhled: světlý a tmavý režim (přepínač vpravo nahoře).
 
 Nepravidelné tvary: při přidání skla vyberete tvar a vyplníte rozměry stran – plocha, obvod, opsaný obdélník i orientační cena se spočítají hned.
 
-
 Nápověda: při prvním spuštění se zobrazí krátký průvodce (7 kroků), znovu ho otevře tlačítko **Nápověda** vpravo nahoře.
-
 
 Zkratky: **Ctrl+F** hledat materiál, **Ctrl+P** export do PDF.
 
