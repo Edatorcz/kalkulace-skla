@@ -1,7 +1,7 @@
 """Hlavní okno – ceník vlevo, rozpracovaná zakázka vpravo, součty dole."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSettings, Qt, QUrl
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QTableView, QTabBar, QInputDialog, QFileDialog, QMenu, QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QSplitter,
                                QTabWidget, QLineEdit, QComboBox, QScrollArea, QMessageBox, QDialog, QSizePolicy)
@@ -24,7 +24,7 @@ from datetime import datetime
 from .transfer_dialog import ExportDialog, ImportDialog
 from .. import config as app_config
 from ..transfer import EXTENSION, apply_import, read_package
-from ..storage import order_from_dict
+from ..storage import order_from_dict, order_to_dict
 from .tour import Step, TourOverlay
 from .dialogs import EdgeDialog, MaterialPickerDialog, OperationsDialog
 from .shape_dialog import ShapeAdderDialog
@@ -43,6 +43,30 @@ def app_icon() -> QIcon:
 
 
 _WINDOWS: list["MainWindow"] = []   # všechna otevřená okna aplikace
+RECOVERY = None                      # recovery.Recovery – záloha pro případ pádu (nastaví run.py)
+_autosave_timer: QTimer | None = None
+
+
+def autosave_now() -> None:
+    """Zapíše zálohu všech otevřených zakázek (při pádu z ní aplikace obnoví práci)."""
+    if RECOVERY is None:
+        return
+    try:
+        RECOVERY.save([w.backup_data() for w in _WINDOWS])
+    except Exception:   # záloha nesmí nikdy shodit aplikaci
+        pass
+
+
+def schedule_autosave(delay_ms: int = 2000) -> None:
+    """Záloha chvíli po poslední změně (víc změn rychle za sebou = jeden zápis)."""
+    global _autosave_timer
+    if RECOVERY is None:
+        return
+    if _autosave_timer is None:
+        _autosave_timer = QTimer()
+        _autosave_timer.setSingleShot(True)
+        _autosave_timer.timeout.connect(autosave_now)
+    _autosave_timer.start(delay_ms)
 
 
 class OrderTabBar(QTabBar):
@@ -901,6 +925,7 @@ class MainWindow(QMainWindow):
         self.order_title.setText(self.ws.title)
         self.setWindowTitle(f"{self.ws.title} – Kalkulace skla")
         self.tabbar.update()
+        schedule_autosave()
 
     def _close_tab(self, i: int, ask: bool = True) -> bool:
         if not (0 <= i < len(self.workspaces)):
@@ -1131,6 +1156,7 @@ class MainWindow(QMainWindow):
             # zavírá se jen jedno z oken – ostatní běží dál, poslední okno uloží své záložky
             if self in _WINDOWS:
                 _WINDOWS.remove(self)
+            schedule_autosave(0)
             e.accept()
             return
         s = QSettings("SKLOVA", "KalkulaceSkla")
@@ -1138,7 +1164,95 @@ class MainWindow(QMainWindow):
         s.setValue("active_draft", self.ws.draft_id or "")
         if self in _WINDOWS:
             _WINDOWS.remove(self)
+        if RECOVERY is not None:   # řádné ukončení – záloha pro případ pádu už není potřeba
+            if _autosave_timer is not None:
+                _autosave_timer.stop()
+            RECOVERY.close_clean()
         e.accept()
+
+    # ------------------------------------------------------------ záloha při pádu
+    def backup_data(self) -> list[dict]:
+        out = []
+        for ws in self.workspaces:
+            if not ws.order.lists and not ws.draft_id and ws.editing is None:
+                continue          # prázdná nová záložka – není co zálohovat
+            out.append({
+                "order": order_to_dict(ws.order), "name": ws.name, "draft_id": ws.draft_id,
+                "editing_path": str(ws.editing.path) if ws.editing is not None else None,
+                "color": ws.color, "saved": ws.saved, "dirty": ws.dirty, "active": ws is self.ws,
+            })
+        return out
+
+    def _ws_from_backup(self, d: dict) -> Workspace:
+        editing = None
+        if d.get("editing_path"):
+            from ..history import list_orders
+            editing = next((r for r in list_orders(self.settings) if str(r.path) == d["editing_path"]), None)
+        draft_id = d.get("draft_id")
+        if draft_id and draft_store.load_draft(draft_id) is None:
+            draft_id = None           # uložená zakázka mezitím zmizela – bude jako nová
+        ws = Workspace(order_from_dict(d.get("order", {}), self.operations, self.layers), d.get("name", ""),
+                       draft_id, editing=editing, color=d.get("color"))
+        ws.saved = d.get("saved", "") if draft_id or not d.get("dirty") else ""
+        if d.get("dirty") and ws.saved == draft_store.snapshot(ws.order):
+            ws.saved = ""             # změny se musí ukázat jako neuložené
+        return ws
+
+    def offer_recovery(self, sessions) -> None:
+        """Po pádu: nabídne obnovení zakázek z poslední zálohy."""
+        unsaved = [t for c in sessions for t in c.unsaved]
+        when = max(c.saved_at for c in sessions)
+        lines = []
+        for t in unsaved[:12]:
+            n = len(t.get("order", {}).get("lists", []))
+            name = t.get("name") or "Nová zakázka"
+            lines.append(f"• {name} ({n} {'položka' if n == 1 else 'položky' if 1 < n < 5 else 'položek'})")
+        if len(unsaved) > 12:
+            lines.append(f"• … a další ({len(unsaved) - 12})")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle("Obnovení po pádu")
+        box.setText("Kalkulace skla se minule neočekávaně ukončila.")
+        box.setInformativeText(
+            f"Poslední záloha je z {when:%d.%m.%Y %H:%M:%S}. Neuložené zakázky:\n\n" + "\n".join(lines) +
+            "\n\nObnovit je? Otevřou se v záložkách tak, jak byly – pak je nezapomeňte uložit.")
+        restore = box.addButton("Obnovit zakázky", QMessageBox.AcceptRole)
+        box.addButton("Zahodit", QMessageBox.DestructiveRole)
+        box.setDefaultButton(restore)
+        box.exec()
+        if box.clickedButton() is not restore:
+            if QMessageBox.question(self, "Zahodit zálohu",
+                                    "Opravdu zahodit neuložené zakázky z poslední zálohy?\n\n"
+                                    "(Kopie zůstane ve složce Obnova\\zahozené.)") != QMessageBox.Yes:
+                return self.offer_recovery(sessions)
+            for c in sessions:
+                RECOVERY.discard(c)
+            self._restore_tabs()
+            return
+        count = 0
+        first = True
+        for c in sessions:
+            for tabs in c.windows:
+                if not tabs:
+                    continue
+                spaces = [self._ws_from_backup(t) for t in tabs]
+                active = next((ws for ws, t in zip(spaces, tabs) if t.get("active")), spaces[0])
+                count += len(spaces)
+                if first:
+                    cur = self.ws      # úvodní prázdnou záložku nahradit
+                    if not cur.order.lists and not cur.draft_id and cur.editing is None and len(self.workspaces) == 1:
+                        self.workspaces = []
+                        self.tabbar.blockSignals(True); self.tabbar.removeTab(0); self.tabbar.blockSignals(False)
+                    for ws in spaces:
+                        self._add_tab(ws)
+                    self._add_tab(active)
+                    first = False
+                else:
+                    win = self._new_window(spaces)
+                    win._add_tab(active)
+            RECOVERY.discard(c)
+        autosave_now()
+        self.statusBar().showMessage(f"Obnoveno {count} zakázek ze zálohy – uložte je (Ctrl+S).", 20000)
 
     def _about(self) -> None:
         QMessageBox.about(self, "O aplikaci",

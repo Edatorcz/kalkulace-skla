@@ -397,3 +397,21 @@ def test_rounded_corners_and_arcs():
     assert custom(sq, [0, 0, 0, 0], [5, 5, 5, 5]).valid
     assert not custom(sq, [0, 0, 10, 0], [0, 0, 5, 0]).valid           # rádius vedle oblouku
     assert not custom([(0, 0), (100, 0), (0, 50), (100, 50)]).valid    # kříží se
+
+
+def test_recovery_sessions(tmp_path):
+    from sklova.recovery import Recovery
+    a = Recovery(tmp_path); a.start()
+    assert a.save([[{"name": "X", "dirty": True, "order": {"lists": [{}]}}]])
+    assert not a.save([[{"name": "X", "dirty": True, "order": {"lists": [{}]}}]])   # beze změny nezapisuje
+    b = Recovery(tmp_path)
+    assert b.find_crashed() == []                 # relace A běží (drží zámek) → není spadlá
+    # „pád“: soubor zůstal, zámek nikdo nedrží
+    a._lock.unlock(); a._lock = None
+    crashed = b.find_crashed()
+    assert len(crashed) == 1 and crashed[0].unsaved[0]["name"] == "X"
+    b.discard(crashed[0])
+    assert b.find_crashed() == [] and list((tmp_path / "zahozené").glob("*.json"))
+    c = Recovery(tmp_path); c.start(); c.save([[]]); c.close_clean()
+    assert not c.path.exists() and not c.save([[{"dirty": True}]])
+    assert Recovery(tmp_path).find_crashed() == []
