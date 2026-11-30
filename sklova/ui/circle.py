@@ -14,7 +14,7 @@ class CircleDrawing(QWidget):
     def __init__(self, calc: CircleCalc):
         super().__init__()
         self.calc = calc
-        self.setMinimumSize(300, 260)
+        self.setMinimumSize(theme.px(300), theme.px(260))
 
     def paintEvent(self, _):
         c = self.calc
@@ -33,7 +33,7 @@ class CircleDrawing(QWidget):
         p.setPen(QPen(QColor(theme.EDGE), 2.5)); p.setBrush(QColor(theme.GLASS))
         p.drawEllipse(inner)
         p.setPen(QColor(theme.MUTED))
-        f = QFont(p.font()); f.setPointSizeF(9); p.setFont(f)
+        f = QFont(p.font()); f.setPointSizeF(theme.pt(9)); p.setFont(f)
         p.drawText(QRectF(outer.left(), outer.top() - 20, outer.width(), 18), Qt.AlignCenter,
                    f"{num(ow)} cm")
         p.drawText(inner, Qt.AlignCenter, f"⌀ {num(d1)} × {num(d2)} cm")
@@ -44,7 +44,7 @@ class CircleDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Kruh / elipsa")
-        self.resize(720, 400)
+        self.resize(theme.size(720, 400))
         self.calc = CircleCalc()
         root = QVBoxLayout(self); root.setContentsMargins(20, 18, 20, 18); root.setSpacing(12)
         root.addWidget(label("Kruh a elipsa", "h1"))
@@ -53,7 +53,7 @@ class CircleDialog(QDialog):
         self.d1, self.d2, self.sp = NumberEdit("0"), NumberEdit("0"), NumberEdit("2")
         self.sp.set_value(2)
         for e in (self.d1, self.d2, self.sp):
-            e.setFixedWidth(100)
+            e.setFixedWidth(theme.px(100))
         rows = [("Průměr vodorovně", self.d1, "cm"), ("Průměr svisle", self.d2, "cm  (u kruhu stejný)"),
                 ("Přídavek na řez", self.sp, "cm z každé strany")]
         for i, (t, e, u) in enumerate(rows):

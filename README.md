@@ -60,6 +60,9 @@ Lokální sestavení instalátoru: `pip install pyinstaller`,
 | Barva položky (podbarvení karty v zakázce i řádků v zakázkovém listu) | – | ✓ nové |
 | Export zakázkového listu do PDF (A6 – na výšku nebo na šířku, volba vedle tlačítka exportu), číslování 1, 2, 3… nebo datem, složka po letech, automatické otevření | QuestPDF | ReportLab |
 | **Rozpracované zakázky** – víc zakázek otevřených v záložkách, uložení pod názvem (Ctrl+S), stránka s náhledy uložených zakázek (Ctrl+O), přejmenování, smazání, dotaz na neuložené změny, otevřené záložky se obnoví při dalším spuštění | – | ✓ nové |
+| **Barevné záložky** – záložka přebírá barvu položky, nebo jde obarvit ručně (pravé tlačítko na záložce) | – | ✓ nové |
+| **Víc oken** – zakázku jde otevřít ve zvláštním okně (pravé tlačítko na záložce, „Otevřít v novém okně“ na stránce zakázek, Ctrl+N) | – | ✓ nové |
+| **Přiblížení** – A− / A+ vpravo nahoře, 80–200 %, Ctrl + / Ctrl − / Ctrl 0, pamatuje si nastavení | – | ✓ nové |
 | **Zakázkové listy** – přehled vystavených listů (hledání, filtr podle roku), otevření PDF, **úprava** (zakázka se načte zpět a list se uloží pod stejným číslem), smazání do Koše | – | ✓ nové |
 | **Přenos dat mezi počítači** – export ceníků, zakázkových listů, nastavení a rozpracované zakázky do souboru `.sklova`; import s výběrem po položkách, zobrazením rozdílů (např. „Kč/m² 550 → 599“), listy do složky „Importováno …“; soubor jde otevřít dvojklikem | – | ✓ nové |
 | Úprava ceníků materiálů, úkonů a vrstvení (neuložené změny zvýrazněné žlutě) | ✓ (pořadí číslem) | ✓ + barvy řádků, pořadí přetažením |

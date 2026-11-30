@@ -30,7 +30,7 @@ class ExportDialog(QDialog):
         self.result_path = None
         self.result_counts: dict = {}
         self.setWindowTitle("Export dat")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(theme.px(520))
         lay = QVBoxLayout(self); lay.setContentsMargins(20, 18, 20, 18); lay.setSpacing(10)
         lay.addWidget(label("Export dat", "h1"))
         t = label("Vytvoří jeden soubor, který pošlete na jiný počítač. Tam ho otevřete přes "
@@ -88,7 +88,7 @@ class ImportDialog(QDialog):
         self.pkg = pkg
         self.selected: list[ImportItem] = []
         self.setWindowTitle("Import dat")
-        self.resize(900, 640)
+        self.resize(theme.size(900, 640))
         lay = QVBoxLayout(self); lay.setContentsMargins(20, 18, 20, 18); lay.setSpacing(10)
         lay.addWidget(label("Import dat", "h1"))
         m = pkg.manifest

@@ -33,6 +33,16 @@ class Draft:
     data: dict
     editing_path: str | None = None   # rozpracovaná úprava vystaveného zakázkového listu
     total_with_dph: float | None = None
+    tab_color: str | None = None      # ruční barva záložky ("none" = bez barvy, None = podle položek)
+
+    @property
+    def color(self) -> str | None:
+        """Barva zakázky: ručně zvolená, jinak barva první obarvené položky."""
+        if self.tab_color == "none":
+            return None
+        if self.tab_color:
+            return self.tab_color
+        return next((l.get("color") for l in self.data.get("lists", []) if l.get("color")), None)
 
     @property
     def pieces(self) -> int:
@@ -48,7 +58,7 @@ def _path(draft_id: str) -> Path:
 
 
 def save_draft(order: Order, name: str, draft_id: str | None = None,
-               editing_path: str | None = None) -> str:
+               editing_path: str | None = None, tab_color: str | None = None) -> str:
     """Uloží zakázku; bez draft_id založí novou. Vrací ID."""
     now = datetime.now().isoformat(timespec="microseconds")
     created = now
@@ -59,7 +69,7 @@ def save_draft(order: Order, name: str, draft_id: str | None = None,
             pass
     draft_id = draft_id or uuid.uuid4().hex[:12]
     payload = {"id": draft_id, "name": name.strip() or "Bez názvu", "created": created, "modified": now,
-               "editing_path": editing_path, "order": order_to_dict(order),
+               "editing_path": editing_path, "tab_color": tab_color, "order": order_to_dict(order),
                "total_with_dph": round(order.total_with_dph, 2), "total": round(order.total, 2)}
     tmp = _path(draft_id).with_suffix(".tmp")
     tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -74,7 +84,7 @@ def load_draft(draft_id: str) -> Draft | None:
         return None
     return Draft(d["id"], d.get("name", "Bez názvu"), datetime.fromisoformat(d["created"]),
                  datetime.fromisoformat(d["modified"]), d.get("order", {}), d.get("editing_path"),
-                 d.get("total_with_dph"))
+                 d.get("total_with_dph"), d.get("tab_color"))
 
 
 def list_drafts() -> list[Draft]:
@@ -87,11 +97,23 @@ def list_drafts() -> list[Draft]:
     return out
 
 
-def rename_draft(draft_id: str, name: str) -> None:
+def _update(draft_id: str, **fields) -> None:
     p = _path(draft_id)
     d = json.loads(p.read_text(encoding="utf-8"))
-    d["name"] = name.strip() or d.get("name", "Bez názvu")
-    p.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    d.update(fields)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(p)
+
+
+def rename_draft(draft_id: str, name: str) -> None:
+    old = load_draft(draft_id)
+    _update(draft_id, name=name.strip() or (old.name if old else "Bez názvu"))
+
+
+def set_draft_color(draft_id: str, tab_color: str | None) -> None:
+    """Ruční barva záložky (None = podle položek, "none" = bez barvy)."""
+    _update(draft_id, tab_color=tab_color)
 
 
 def delete_draft(draft_id: str) -> None:

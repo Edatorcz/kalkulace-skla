@@ -348,3 +348,29 @@ def test_drafts_save_load_rename_delete(tmp_path, monkeypatch):
     assert drafts.load_draft(did).name == "Novák – okna"
     drafts.delete_draft(did)
     assert drafts.load_draft(did) is None and len(drafts.list_drafts()) == 1
+
+
+def test_draft_tab_color(tmp_path, monkeypatch):
+    from sklova import drafts
+    monkeypatch.setattr(drafts, "user_dir", lambda: tmp_path)
+    from sklova.domain import Order
+    o = Order(dph_value=21)
+    i = drafts.save_draft(o, "A", tab_color="blue")
+    assert drafts.load_draft(i).color == "blue"
+    drafts.set_draft_color(i, "none")
+    assert drafts.load_draft(i).color is None
+    drafts.set_draft_color(i, None)
+    drafts.rename_draft(i, "B")
+    d = drafts.load_draft(i)
+    assert d.name == "B" and d.tab_color is None
+
+
+def test_zoom_qss():
+    from sklova.ui import theme
+    theme.ZOOM = 1.5
+    try:
+        q = theme.qss()
+        assert "font-size: 15pt" in q and "border: 1px" in q and "padding: 8px 18px" in q
+    finally:
+        theme.ZOOM = 1.0
+    assert theme.step_zoom(1) == 1.1 and theme.step_zoom(0) == 1.0

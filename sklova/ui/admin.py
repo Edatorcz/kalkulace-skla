@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTableWidget, 
 
 from ..database import Database
 from ..domain import GlassMaterial, GlassOperation, Layer, num, parse_number
+from . import theme
 from .widgets import button, label, NumberEdit, color_menu, swatch_icon
 
 
@@ -75,11 +76,11 @@ class PriceListEditor(QDialog):
         self.table = QTableWidget(0, len(fields) + 3)
         self.table.setHorizontalHeaderLabels(["Barva"] + [f.header for f in fields] + ["", ""])
         vh = self.table.verticalHeader()
-        vh.setDefaultSectionSize(34)
+        vh.setDefaultSectionSize(theme.px(34))
         if reorder:
             vh.setSectionsMovable(True)
             vh.setSectionResizeMode(QHeaderView.Fixed)
-            vh.setFixedWidth(30)
+            vh.setFixedWidth(theme.px(30))
             vh.setCursor(Qt.OpenHandCursor)
             vh.setToolTip("Přetáhněte řádek nahoru nebo dolů")
             vh.sectionMoved.connect(self._moved)
@@ -102,7 +103,7 @@ class PriceListEditor(QDialog):
         new_row = QHBoxLayout(); new_row.setSpacing(6)
         self.new_edits: list[QLineEdit] = []
         for f in fields:
-            e = QLineEdit(); e.setPlaceholderText(f.header); e.setFixedWidth(f.width + 8)
+            e = QLineEdit(); e.setPlaceholderText(f.header); e.setFixedWidth(theme.px(f.width + 8))
             if f.kind != "text":
                 e.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.new_edits.append(e); new_row.addWidget(e)
@@ -252,14 +253,14 @@ class DphDialog(QDialog):
         self.db = db
         self.changed = False
         self.setWindowTitle("Sazby DPH")
-        self.resize(360, 380)
+        self.resize(theme.size(360, 380))
         lay = QVBoxLayout(self); lay.setContentsMargins(20, 18, 20, 18); lay.setSpacing(10)
         lay.addWidget(label("Sazby DPH", "h1"))
         lay.addWidget(label("První sazba se při spuštění vybere jako výchozí.", "muted"))
         self.list = QListWidget(); lay.addWidget(self.list, 1)
         self.del_btn = button("Smazat vybranou", "danger"); lay.addWidget(self.del_btn, alignment=Qt.AlignRight)
         row = QHBoxLayout()
-        self.edit = NumberEdit("např. 21"); self.edit.setFixedWidth(100)
+        self.edit = NumberEdit("např. 21"); self.edit.setFixedWidth(theme.px(100))
         self.add_btn = button("Přidat sazbu", "primary")
         row.addWidget(self.edit); row.addWidget(label("%")); row.addStretch(); row.addWidget(self.add_btn)
         lay.addLayout(row)

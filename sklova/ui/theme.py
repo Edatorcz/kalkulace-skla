@@ -5,8 +5,10 @@ přepíše, takže kreslení (nákres skla, kruh) i styly se hned přebarví.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings, Qt
-from PySide6.QtGui import QColor, QPalette, QGuiApplication
+import re
+
+from PySide6.QtCore import QSettings, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QPalette, QGuiApplication
 
 FONT = "Segoe UI"
 
@@ -61,6 +63,30 @@ DARK = dict(
 # výchozí hodnoty (před prvním apply)
 globals().update(LIGHT)
 MODE = "light"
+
+# přiblížení celého rozhraní (1.0 = 100 %)
+ZOOM_LEVELS = (0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0)
+ZOOM = 1.0
+
+
+def px(value: float) -> int:
+    """Rozměr v pixelech přepočtený podle přiblížení."""
+    return int(round(value * ZOOM))
+
+
+def pt(value: float) -> float:
+    """Velikost písma v bodech přepočtená podle přiblížení."""
+    return round(value * ZOOM, 2)
+
+
+def size(w: int, h: int) -> QSize:
+    """Výchozí velikost okna podle přiblížení, nejvýš 92 % obrazovky."""
+    w, h = px(w), px(h)
+    screen = QGuiApplication.primaryScreen()
+    if screen is not None:
+        g = screen.availableGeometry()
+        w, h = min(w, int(g.width() * 0.92)), min(h, int(g.height() * 0.92))
+    return QSize(w, h)
 
 
 def _settings() -> QSettings:
@@ -149,6 +175,12 @@ QPushButton[kind="danger"]:hover { border-color: @DANGER; background: @DANGER_TI
 QPushButton[kind="step"] { padding: 2px 0px; min-width: 26px; max-width: 26px; font-weight: 600; }
 QPushButton[kind="theme"] { background: transparent; border: 1px solid @RULE; border-radius: 13px;
     color: @INK; padding: 3px 12px; }
+QFrame#ZoomBox { background: transparent; border: 1px solid @RULE; border-radius: 13px; }
+QPushButton[kind="zoom"], QPushButton[kind="zoomval"] { background: transparent; border: none;
+    border-radius: 11px; padding: 3px 8px; color: @INK; }
+QPushButton[kind="zoom"] { font-weight: 600; }
+QPushButton[kind="zoomval"] { color: @MUTED; min-width: 40px; padding: 3px 2px; }
+QPushButton[kind="zoom"]:hover, QPushButton[kind="zoomval"]:hover { background: @EDGE_TINT; color: @INK; }
 QPushButton[kind="theme"]:hover { border-color: @EDGE; background: @EDGE_TINT; }
 
 QLineEdit, QComboBox, QDoubleSpinBox, QSpinBox {
@@ -216,13 +248,50 @@ QCheckBox::indicator:checked { background: @EDGE; border-color: @EDGE; }
 """
 
 
+def _scale(m: re.Match) -> str:
+    v, unit = float(m.group(1)), m.group(2)
+    if unit == "pt":
+        return f"{pt(v):g}pt"
+    if v <= 2:          # tenké linky zůstávají ostré
+        return m.group(0)
+    return f"{px(v)}px"
+
+
 def qss() -> str:
     g = globals()
     keys = [k for k in LIGHT] + ["FONT"]
     s = _QSS
     for key in sorted(keys, key=len, reverse=True):  # EDGE_TINT dřív než EDGE
         s = s.replace("@" + key, g[key])
+    if ZOOM != 1.0:
+        s = re.sub(r"(\d+(?:\.\d+)?)(pt|px)\b", _scale, s)
     return s
+
+
+def saved_zoom() -> float:
+    try:
+        z = float(_settings().value("zoom", 1.0))
+    except (TypeError, ValueError):
+        z = 1.0
+    return min(ZOOM_LEVELS, key=lambda lv: abs(lv - z))
+
+
+def set_zoom(app, zoom: float, save: bool = True) -> None:
+    """Změní přiblížení a znovu použije styly (písmo, odsazení, prvky)."""
+    global ZOOM
+    ZOOM = min(ZOOM_LEVELS, key=lambda lv: abs(lv - zoom))
+    app.setFont(QFont(FONT, 10 * ZOOM))
+    app.setStyleSheet(qss())
+    if save:
+        _settings().setValue("zoom", ZOOM)
+
+
+def step_zoom(direction: int) -> float:
+    """Další / předchozí úroveň přiblížení (0 = 100 %)."""
+    if direction == 0:
+        return 1.0
+    i = ZOOM_LEVELS.index(ZOOM) if ZOOM in ZOOM_LEVELS else 2
+    return ZOOM_LEVELS[max(0, min(len(ZOOM_LEVELS) - 1, i + direction))]
 
 
 def apply(app, mode: str, save: bool = True) -> None:

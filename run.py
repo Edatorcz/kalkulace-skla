@@ -16,7 +16,8 @@ def main() -> int:
     app.setApplicationName("Kalkulace skla")
     app.setWindowIcon(app_icon())
     app.setStyle("Fusion")  # stejný vzhled na všech verzích Windows
-    app.setFont(QFont(theme.FONT, 10))
+    theme.ZOOM = theme.saved_zoom()
+    app.setFont(QFont(theme.FONT, 10 * theme.ZOOM))
     theme.apply(app, theme.saved_mode(), save=False)
     settings = config.load()
     if not settings.database_source.exists():

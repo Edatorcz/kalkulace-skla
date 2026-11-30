@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, Q
 
 from ..domain import (GlassMaterial, OrderMaterial, OrderOperation, input_unit, money, num,
                       quantity_from_input)
+from . import theme
 from .widgets import (GlassPane, NumberEdit, button, label, SimpleTableModel, FilterProxy, make_table,
                       selected_object, MATERIAL_COLUMNS)
 
@@ -33,7 +34,7 @@ class CountDialog(QDialog):
         u = input_unit(op.unit)
         lay = _title(self, op.operation.operation.strip(), f"{num(op.operation.price_per_unit, 3)} Kč / {op.unit}")
         row = QHBoxLayout()
-        self.edit = NumberEdit("0"); self.edit.setFixedWidth(120)
+        self.edit = NumberEdit("0"); self.edit.setFixedWidth(theme.px(120))
         row.addWidget(label(f"Počet / velikost ({u})")); row.addWidget(self.edit); row.addStretch()
         lay.addLayout(row)
         self.preview = label("", "muted"); lay.addWidget(self.preview)
@@ -60,7 +61,7 @@ class OperationsDialog(QDialog):
     def __init__(self, item: OrderMaterial, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Úkony")
-        self.resize(940, 560)
+        self.resize(theme.size(940, 560))
         self.item = item
         m = item.glass_material
         lay = _title(self, f"Úkony – {m.material.strip()} {num(m.thickness)} mm",
@@ -143,7 +144,7 @@ class EdgeDialog(QDialog):
     def __init__(self, item: OrderMaterial, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Hrany")
-        self.resize(820, 470)
+        self.resize(theme.size(820, 470))
         self.item = item
         self.edges = item.edge_catalogue()
         lay = _title(self, "Opracování hran",
@@ -233,7 +234,7 @@ class MaterialPickerDialog(QDialog):
     def __init__(self, materials: list[GlassMaterial], title: str, action: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle(title)
-        self.resize(900, 520)
+        self.resize(theme.size(900, 520))
         self.chosen: GlassMaterial | None = None
         lay = _title(self, title)
         self.search = QLineEdit(); self.search.setPlaceholderText("Hledat materiál…")

@@ -23,7 +23,7 @@ def shape_icon(geom: ShapeGeom | None, size: int = 40) -> QIcon:
     if geom is None or not geom.sides:
         p.setPen(QPen(QColor(theme.MUTED), 1.4, Qt.DashLine))
         p.drawRect(QRectF(6, 9, size - 12, size - 18))
-        f = QFont(p.font()); f.setPointSizeF(7); p.setFont(f)
+        f = QFont(p.font()); f.setPointSizeF(theme.pt(7)); p.setFont(f)
         p.drawText(QRectF(0, 0, size, size), Qt.AlignCenter, "m²")
     else:
         x0, y0, bw, bh = geom.bbox
@@ -50,7 +50,7 @@ class ShapeCanvas(QWidget):
         super().__init__()
         self.points: list[tuple[float, float]] = []
         self._drag: int | None = None
-        self.setMinimumSize(360, 300)
+        self.setMinimumSize(theme.px(360), theme.px(300))
         self.setMouseTracking(True)
         self.setCursor(Qt.CrossCursor)
 
@@ -87,7 +87,7 @@ class ShapeCanvas(QWidget):
             p.drawLine(QPointF(ox, oy + i * k), QPointF(ox + e * k, oy + i * k))
             if major:
                 p.setPen(QColor(theme.MUTED))
-                f = QFont(p.font()); f.setPointSizeF(7.5); p.setFont(f)
+                f = QFont(p.font()); f.setPointSizeF(theme.pt(7.5)); p.setFont(f)
                 p.drawText(QRectF(ox + i * k - 15, oy + e * k + 2, 30, 14), Qt.AlignCenter, str(i))
                 if i:
                     p.drawText(QRectF(ox - 30, oy + i * k - 7, 26, 14), Qt.AlignRight | Qt.AlignVCenter, str(i))
@@ -104,7 +104,7 @@ class ShapeCanvas(QWidget):
             p.setPen(QPen(QColor(theme.EDGE), 2.5)); p.drawPath(path)
             # popisky stran (A, B, …) s délkou
             if len(self.points) >= 2:
-                f = QFont(p.font()); f.setPointSizeF(8); p.setFont(f)
+                f = QFont(p.font()); f.setPointSizeF(theme.pt(8)); p.setFont(f)
                 n = len(self.points)
                 cx = sum(q.x() for q in scr) / n; cy = sum(q.y() for q in scr) / n
                 count = n if n >= 3 else 1
@@ -117,7 +117,7 @@ class ShapeCanvas(QWidget):
                     p.setPen(QColor(theme.EDGE_DARK))
                     p.drawText(QRectF(mx + dx / d * 16 - 40, my + dy / d * 16 - 8, 80, 16), Qt.AlignCenter,
                                f"{'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[i % 26]} {num(length, 1)}")
-            f = QFont(p.font()); f.setPointSizeF(8); f.setBold(True); p.setFont(f)
+            f = QFont(p.font()); f.setPointSizeF(theme.pt(8)); f.setBold(True); p.setFont(f)
             for i, q in enumerate(scr):
                 p.setBrush(QColor(theme.EDGE)); p.setPen(Qt.NoPen)
                 p.drawEllipse(q, 5, 5)
@@ -168,7 +168,7 @@ class ShapeAdderDialog(QDialog):
     def __init__(self, material: GlassMaterial, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Přidání materiálu")
-        self.resize(1080, 620)
+        self.resize(theme.size(1080, 620))
         self.material = material
         self.result_size = 0.0
         self.result_geom: ShapeGeom | None = None
@@ -190,7 +190,7 @@ class ShapeAdderDialog(QDialog):
         # 1) seznam tvarů
         self.shape_list = QListWidget()
         self.shape_list.setIconSize(QSize(40, 40))
-        self.shape_list.setFixedWidth(210)
+        self.shape_list.setFixedWidth(theme.px(210))
         self.shape_list.setSpacing(2)
         for sd in SHAPES:
             it = QListWidgetItem(shape_icon(build(sd.key, {k: v for k, _, v in sd.params})), sd.name)
@@ -227,7 +227,7 @@ class ShapeAdderDialog(QDialog):
 
         # 3) náhled / kreslení
         self.preview = GlassPane(1, 1, interactive=False)
-        self.preview.setMinimumSize(380, 330); self.preview.setMaximumSize(16777215, 16777215)
+        self.preview.setMinimumSize(theme.px(380), theme.px(330)); self.preview.setMaximumSize(16777215, 16777215)
         self.preview.show_labels = True; self.preview.show_lengths = True
         self.canvas = ShapeCanvas()
         self.canvas.changed.connect(self._canvas_changed)
@@ -265,7 +265,7 @@ class ShapeAdderDialog(QDialog):
         is_custom = key == CUSTOM
         self.canvas.setVisible(is_custom); self.preview.setVisible(not is_custom)
         if key == AREA:
-            e = NumberEdit("0"); e.setFixedWidth(110); self.edits["area"] = e
+            e = NumberEdit("0"); e.setFixedWidth(theme.px(110)); self.edits["area"] = e
             self.form.addWidget(label("Plocha", "price"), 0, 0); self.form.addWidget(e, 0, 1)
             self.form.addWidget(label("m²", "muted"), 0, 2)
             e.valueChanged.connect(lambda _: self._update())
@@ -277,7 +277,7 @@ class ShapeAdderDialog(QDialog):
             self.table.verticalHeader().hide()
             self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
             self.table.setSelectionMode(QAbstractItemView.SingleSelection)
-            self.table.setMinimumHeight(170)
+            self.table.setMinimumHeight(theme.px(170))
             self.table.itemChanged.connect(self._table_changed)
             self.form.addWidget(self.table, 0, 0, 1, 3)
             undo = button("Odebrat poslední bod"); clear = button("Vymazat", "danger")
@@ -294,7 +294,7 @@ class ShapeAdderDialog(QDialog):
         else:
             sd = SHAPE_BY_KEY[key]
             for row, (k, text, default) in enumerate(sd.params):
-                e = NumberEdit("0"); e.setFixedWidth(110); e.set_value(default)
+                e = NumberEdit("0"); e.setFixedWidth(theme.px(110)); e.set_value(default)
                 self.edits[k] = e
                 self.form.addWidget(label(text, "price"), row, 0)
                 self.form.addWidget(e, row, 1)

@@ -46,7 +46,7 @@ class TourOverlay(QWidget):
         self.setFocusPolicy(Qt.StrongFocus)
         self.card = QFrame(self)
         self.card.setObjectName("TourCard")
-        self.card.setFixedWidth(360)
+        self.card.setFixedWidth(theme.px(360))
         v = QVBoxLayout(self.card); v.setContentsMargins(18, 16, 18, 14); v.setSpacing(8)
         self.counter = label("", "muted")
         self.title = label("", "h2")

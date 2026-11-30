@@ -10,6 +10,7 @@ from ..domain import money
 from ..shapes import polygon
 from ..storage import _geom_from
 from . import theme
+from ..colors import ITEM_COLORS
 from .widgets import GlassPane, button, color_tint, label
 
 MAX_PANES = 7
@@ -21,7 +22,7 @@ class OrderPreview(QFrame):
     def __init__(self, data: dict):
         super().__init__()
         self.setObjectName("DraftPreview")
-        self.setFixedHeight(96)
+        self.setFixedHeight(theme.px(96))
         lay = QHBoxLayout(self); lay.setContentsMargins(10, 8, 10, 8); lay.setSpacing(6)
         shown = 0
         total = sum(len(l.get("items", [])) for l in data.get("lists", []))
@@ -53,14 +54,14 @@ class OrderPreview(QFrame):
             geom = polygon("Obdélník", [(0, 0), (w, 0), (w, h), (0, h)])
         lit = {o.get("side") for o in item.get("operations", []) if o.get("side")}
         pane.set_geom(geom, lit, geom is not None)
-        pane.setFixedSize(56, 46)
+        pane.setFixedSize(theme.px(56), theme.px(46))
         v.addWidget(pane, alignment=Qt.AlignCenter)
         mat = item.get("material", {})
         thick = mat.get("thickness", 0)
         thick_s = (str(int(thick)) if float(thick).is_integer() else str(thick).replace(".", ",")) + " mm"
         cap = QLabel(f"{count}× · {thick_s}" if count > 1 else thick_s)
         cap.setProperty("role", "muted"); cap.setAlignment(Qt.AlignCenter)
-        cap.setStyleSheet("font-size: 7.5pt; background: transparent;")
+        cap.setStyleSheet(f"font-size: {theme.pt(7.5)}pt; background: transparent;")
         v.addWidget(cap)
         box.setToolTip(f"{mat.get('material', '').strip()} {thick_s}" + (f", {count} ks" if count > 1 else ""))
         return box
@@ -75,7 +76,7 @@ class DraftCard(QFrame):
         self.draft = draft
         self.setObjectName("DraftCard")
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedWidth(300)
+        self.setFixedWidth(theme.px(300))
         v = QVBoxLayout(self); v.setContentsMargins(0, 0, 0, 12); v.setSpacing(4)
         v.addWidget(OrderPreview(draft.data))
         body = QVBoxLayout(); body.setContentsMargins(14, 6, 14, 0); body.setSpacing(3)
@@ -103,8 +104,10 @@ class DraftCard(QFrame):
     def set_selected(self, on: bool):
         border = theme.EDGE if on else theme.RULE
         width = 2 if on else 1
+        color = self.draft.color
+        top = f" border-top: 5px solid {ITEM_COLORS[color][1]};" if color in ITEM_COLORS else ""
         self.setStyleSheet(
-            f"QFrame#DraftCard {{ background: {theme.SURFACE}; border: {width}px solid {border}; border-radius: 8px; }}"
+            f"QFrame#DraftCard {{ background: {theme.SURFACE}; border: {width}px solid {border};{top} border-radius: 8px; }}"
             f" QFrame#DraftPreview {{ background: {theme.FROST}; border: none; border-bottom: 1px solid {theme.RULE};"
             f" border-top-left-radius: 8px; border-top-right-radius: 8px; }}")
 
@@ -123,10 +126,11 @@ class DraftsDialog(QDialog):
     def __init__(self, open_ids: set[str], parent=None):
         super().__init__(parent)
         self.setWindowTitle("Rozpracované zakázky")
-        self.resize(1010, 700)
+        self.resize(theme.size(1010, 700))
         self.open_ids = open_ids
         self.chosen: Draft | None = None
         self.new_order = False
+        self.new_window = False   # otevřít ve zvláštním okně
         self.selected: DraftCard | None = None
         self.cards: list[DraftCard] = []
         lay = QVBoxLayout(self); lay.setContentsMargins(20, 18, 20, 18); lay.setSpacing(10)
@@ -149,12 +153,14 @@ class DraftsDialog(QDialog):
         self.info = label("", "muted")
         self.rename_b = button("Přejmenovat"); self.delete_b = button("Smazat", "danger")
         close = button("Zavřít"); self.open_b = button("Otevřít", "primary")
+        self.open_win_b = button("Otevřít v novém okně", None, "Zakázka se otevře ve zvláštním okně aplikace")
         foot.addWidget(self.info, 1); foot.addWidget(self.rename_b); foot.addWidget(self.delete_b)
-        foot.addWidget(close); foot.addWidget(self.open_b)
+        foot.addWidget(close); foot.addWidget(self.open_win_b); foot.addWidget(self.open_b)
         lay.addLayout(foot)
         self.rename_b.clicked.connect(self._rename)
         self.delete_b.clicked.connect(self._delete)
         self.open_b.clicked.connect(self._open)
+        self.open_win_b.clicked.connect(self._open_window)
         close.clicked.connect(self.reject)
         self.search.textChanged.connect(lambda _: self._layout())
         self._reload()
@@ -182,7 +188,7 @@ class DraftsDialog(QDialog):
         visible = [c for c in self.cards if not q or q in c.draft.name.lower()]
         for c in self.cards:
             c.setVisible(c in visible)
-        cols = max(1, (self.scroll.viewport().width() - 10) // 314)
+        cols = max(1, (self.scroll.viewport().width() - 10) // (theme.px(300) + 14))
         for i, c in enumerate(visible):
             self.grid.addWidget(c, i // cols, i % cols)
         n = len(self.cards)
@@ -206,13 +212,17 @@ class DraftsDialog(QDialog):
 
     def _buttons(self):
         has = self.selected is not None
-        for b in (self.rename_b, self.delete_b, self.open_b):
+        for b in (self.rename_b, self.delete_b, self.open_b, self.open_win_b):
             b.setEnabled(has)
 
     def _open(self):
         if self.selected is not None:
             self.chosen = self.selected.draft
             self.accept()
+
+    def _open_window(self):
+        self.new_window = True
+        self._open()
 
     def _new(self):
         self.new_order = True

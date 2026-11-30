@@ -1,9 +1,9 @@
 """Hlavní okno – ceník vlevo, rozpracovaná zakázka vpravo, součty dole."""
 from __future__ import annotations
 
-from PySide6.QtCore import QSettings, Qt, QUrl
-from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QColor, QPen, QKeySequence, QShortcut
-from PySide6.QtWidgets import (QTabBar, QInputDialog, QFileDialog, QMenu, QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QSplitter,
+from PySide6.QtCore import QPoint, QSettings, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen, QKeySequence, QShortcut
+from PySide6.QtWidgets import (QTableView, QTabBar, QInputDialog, QFileDialog, QMenu, QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QSplitter,
                                QTabWidget, QLineEdit, QComboBox, QScrollArea, QMessageBox, QDialog, QSizePolicy)
 
 from .. import __version__
@@ -42,6 +42,55 @@ def app_icon() -> QIcon:
     return QIcon(pm)
 
 
+_WINDOWS: list["MainWindow"] = []   # všechna otevřená okna aplikace
+
+
+class OrderTabBar(QTabBar):
+    """Záložky zakázek; záložka se podbarví barvou zakázky (tabData = klíč barvy)."""
+
+    def __init__(self):
+        super().__init__()
+        self._press: QPoint | None = None
+        self._dragging = False
+
+    def mousePressEvent(self, e):
+        self._press = e.position().toPoint() if e.button() == Qt.LeftButton else None
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._press is not None and (e.position().toPoint() - self._press).manhattanLength() \
+                >= QApplication.startDragDistance():
+            self._dragging = True
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        super().mouseReleaseEvent(e)
+        self._press, self._dragging = None, False
+        self.update()
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self._dragging:      # při přesouvání záložek kreslí Qt posunuté karty – barvy počkají
+            return
+        p = QPainter(self); p.setRenderHint(QPainter.Antialiasing)
+        for i in range(self.count()):
+            key = self.tabData(i)
+            if key not in ITEM_COLORS:
+                continue
+            strong = QColor(ITEM_COLORS[key][1])
+            r = self.tabRect(i).adjusted(0, 0, -2, 0)        # margin-right záložky
+            rad = theme.px(6)
+            path = QPainterPath(); path.addRoundedRect(r.adjusted(0, 0, 0, rad), rad, rad)
+            p.save(); p.setClipRect(r)
+            tint = QColor(strong); tint.setAlpha(70 if i == self.currentIndex() else 45)
+            p.fillPath(path, tint)
+            stripe = QPainterPath(); stripe.addRoundedRect(r.adjusted(0, 0, 0, rad), rad, rad)
+            p.setClipRect(r.adjusted(0, 0, 0, -(r.height() - theme.px(4))))
+            p.fillPath(stripe, strong)
+            p.restore()
+        p.end()
+
+
 @dataclass
 class Workspace:
     """Jedna otevřená záložka se zakázkou."""
@@ -50,6 +99,15 @@ class Workspace:
     draft_id: str | None = None        # uložená rozpracovaná zakázka
     saved: str = ""                    # otisk při posledním uložení
     editing: OrderRecord | None = None # úprava vystaveného zakázkového listu
+    color: str | None = None           # ruční barva záložky; None = podle položek, "none" = bez barvy
+
+    @property
+    def tab_color(self) -> str | None:
+        if self.color == "none":
+            return None
+        if self.color:
+            return self.color
+        return next((l.color for l in self.order.lists if l.color), None)
 
     @property
     def title(self) -> str:
@@ -82,24 +140,27 @@ class MainWindow(QMainWindow):
     def editing(self, value) -> None:
         self.ws.editing = value
 
-    def __init__(self, settings: Settings, db: Database):
+    def __init__(self, settings: Settings, db: Database, initial: list[Workspace] | None = None,
+                 restore: bool = True):
         super().__init__()
+        self.setAttribute(Qt.WA_DeleteOnClose)
         self.settings, self.db = settings, db
         self.setWindowTitle("Sklova – kalkulace skla")
         self.setWindowIcon(app_icon())
-        self.resize(1440, 860)
+        self.resize(theme.size(1440, 860))
 
         self.materials = db.materials()
         self.operations = db.operations()
         self.layers = db.layers()          # sdílený seznam – úpravy ceníku se hned promítnou do zakázky
         self.dph_values = db.dph_values()
         self.workspaces: list[Workspace] = []
-        self.ws = self._new_workspace()
+        self.ws = initial[0] if initial else self._new_workspace()
 
         root = QWidget(); self.setCentralWidget(root)
         v = QVBoxLayout(root); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
         v.addWidget(self._build_header())
         split = QSplitter(Qt.Horizontal); split.setHandleWidth(1)
+        self.split = split
         split.addWidget(self._build_catalogue())
         split.addWidget(self._build_order())
         split.setStretchFactor(0, 5); split.setStretchFactor(1, 6)
@@ -113,8 +174,16 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+O"), self, activated=self._open_drafts)
         QShortcut(QKeySequence("Ctrl+T"), self, activated=lambda: self._add_tab(self._new_workspace()))
         QShortcut(QKeySequence("Ctrl+W"), self, activated=lambda: self._close_tab(self.tabbar.currentIndex()))
-        self._add_tab(self.ws)
-        self._restore_tabs()
+        QShortcut(QKeySequence("Ctrl+N"), self, activated=lambda: self._new_window())
+        for seq, d in (("Ctrl++", 1), ("Ctrl+=", 1), ("Ctrl+-", -1), ("Ctrl+0", 0)):
+            QShortcut(QKeySequence(seq), self, activated=lambda d=d: self._zoom(d))
+        for ws in (initial or [self.ws]):
+            self._add_tab(ws)
+        if initial:
+            self._add_tab(initial[0])
+        _WINDOWS.append(self)
+        if restore:
+            self._restore_tabs()
 
     # ------------------------------------------------------------------ UI
     def _build_header(self) -> QWidget:
@@ -142,11 +211,23 @@ class MainWindow(QMainWindow):
         about.clicked.connect(self._about)
         ht.addWidget(circle); ht.addWidget(helpb); ht.addWidget(about)
         ht.addSpacing(8)
+        zoom = QFrame(); zoom.setObjectName("ZoomBox")
+        zl = QHBoxLayout(zoom); zl.setContentsMargins(0, 0, 0, 0); zl.setSpacing(2)
+        zminus = button("A−", "zoom", "Zmenšit (Ctrl −)")
+        self.zoom_btn = button("100 %", "zoomval", "Přiblížení rozhraní – kliknutím vrátíte 100 % (Ctrl 0)")
+        zplus = button("A+", "zoom", "Zvětšit (Ctrl +)")
+        zminus.clicked.connect(lambda: self._zoom(-1))
+        zplus.clicked.connect(lambda: self._zoom(1))
+        self.zoom_btn.clicked.connect(lambda: self._zoom(0))
+        zl.addWidget(zminus); zl.addWidget(self.zoom_btn); zl.addWidget(zplus)
+        ht.addWidget(zoom)
+        ht.addSpacing(6)
         self.theme_btn = button("", "theme", "Přepnout světlý / tmavý režim")
         self.theme_btn.clicked.connect(self._toggle_theme)
         ht.addWidget(self.theme_btn)
         h.addWidget(self.header_tools)
         self._update_theme_button()
+        self._update_zoom_button()
         return w
 
     # ------------------------------------------------------------ průvodce
@@ -167,7 +248,9 @@ class MainWindow(QMainWindow):
             Step("Zakázka",
                  "Nahoře jsou <b>záložky</b> – můžete mít otevřených víc zakázek najednou a přepínat mezi nimi "
                  "(+ přidá novou). <b>Uložit</b> (Ctrl+S) zakázku uloží pod názvem, <b>Otevřít…</b> (Ctrl+O) "
-                 "ukáže uložené zakázky s náhledem. Tečka u názvu záložky znamená neuložené změny.<br><br>"
+                 "ukáže uložené zakázky s náhledem. Tečka u názvu záložky znamená neuložené změny. "
+                 "Pravým tlačítkem na záložku ji <b>obarvíte</b> nebo <b>otevřete v novém okně</b> "
+                 "(záložka jinak přebírá barvu položky).<br><br>"
                  "Každá položka je karta. U kusu skla najdete:<br>"
                  "• <b>Úkony…</b> – řezání, vrtání, kalení a další práce<br>"
                  "• <b>Hrany…</b> – opracování hran po stranách; na nákresu skla pak svítí zeleně<br>"
@@ -196,7 +279,8 @@ class MainWindow(QMainWindow):
                  "<b>Přenos dat</b> vytvoří soubor s ceníky, listy a nastavením pro jiný počítač, "
                  "nebo takový soubor naimportuje – vyberete, co převzít. "
                  "<b>Kruh / elipsa</b> spočítá plochu a obvod kulatých skel. "
-                 "Přepínačem vpravo změníte <b>světlý a tmavý režim</b>. "
+                 "Tlačítky <b>A− / A+</b> vpravo nahoře celé okno zvětšíte nebo zmenšíte (Ctrl + / Ctrl −), "
+                 "přepínačem vedle změníte <b>světlý a tmavý režim</b>. "
                  "Tohohle průvodce kdykoli pustíte znovu tlačítkem <b>Nápověda</b>.",
                  lambda: self.header_tools),
         ]
@@ -209,10 +293,40 @@ class MainWindow(QMainWindow):
 
     def _toggle_theme(self) -> None:
         theme.apply(QApplication.instance(), "light" if theme.MODE == "dark" else "dark")
-        self._update_theme_button()
-        self.refresh_order()  # karty obsahují barvy v textu
+        for win in list(_WINDOWS):
+            win._update_theme_button()
+            win.refresh_order()  # karty obsahují barvy v textu
         for wdg in QApplication.allWidgets():
             wdg.update()
+
+    # ------------------------------------------------------------ přiblížení
+    def _update_zoom_button(self) -> None:
+        self.zoom_btn.setText(f"{round(theme.ZOOM * 100)} %")
+
+    def _zoom(self, direction: int) -> None:
+        z = theme.step_zoom(direction)
+        if z == theme.ZOOM:
+            return
+        theme.set_zoom(QApplication.instance(), z)
+        for win in list(_WINDOWS):
+            win._apply_zoom()
+        self.statusBar().showMessage(f"Přiblížení {round(z * 100)} %", 3000)
+
+    def _apply_zoom(self) -> None:
+        """Prvky s pevnou velikostí přepočítat podle nového přiblížení."""
+        self._update_zoom_button()
+        for t in self.findChildren(QTableView):
+            t.verticalHeader().setDefaultSectionSize(theme.px(28))
+            t.horizontalHeader().setMinimumSectionSize(theme.px(44))
+        self.category.setMinimumWidth(theme.px(170))
+        self.dph_combo.setMinimumWidth(theme.px(80))
+        self.export_btn.setMinimumHeight(theme.px(38))
+        self.orient.setMinimumHeight(theme.px(38))
+        total = sum(self.split.sizes()) or self.width()
+        share = 0.44 if theme.ZOOM <= 1.1 else (0.40 if theme.ZOOM <= 1.5 else 0.36)
+        self.split.setSizes([int(total * share), total - int(total * share)])
+        self.refresh_order()
+        self.tabbar.update()
 
     def _build_catalogue(self) -> QWidget:
         w = QFrame(); w.setObjectName("Sidebar")
@@ -225,7 +339,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout()
         self.search = QLineEdit(); self.search.setPlaceholderText("Hledat materiál, např. „čiré 4“…")
         self.search.setClearButtonEnabled(True)
-        self.category = QComboBox(); self.category.setMinimumWidth(170)
+        self.category = QComboBox(); self.category.setMinimumWidth(theme.px(170))
         row.addWidget(self.search, 1); row.addWidget(self.category)
         mv.addLayout(row)
         self.mat_model = SimpleTableModel(MATERIAL_COLUMNS, self.materials, numeric_from=2)
@@ -277,8 +391,10 @@ class MainWindow(QMainWindow):
         v = QVBoxLayout(w); v.setContentsMargins(20, 14, 20, 0); v.setSpacing(8)
         # záložky otevřených zakázek
         tabs_row = QHBoxLayout(); tabs_row.setSpacing(4)
-        self.tabbar = QTabBar()
+        self.tabbar = OrderTabBar()
         self.tabbar.setObjectName("OrderTabs")
+        self.tabbar.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tabbar.customContextMenuRequested.connect(self._tab_menu)
         self.tabbar.setMovable(True)
         self.tabbar.setExpanding(False); self.tabbar.setElideMode(Qt.ElideRight)
         self.tabbar.setDocumentMode(True); self.tabbar.setDrawBase(False)
@@ -330,7 +446,7 @@ class MainWindow(QMainWindow):
             h.addLayout(b)
 
         self.t_net = label("", "h2"); block("Cena bez DPH", self.t_net)
-        self.dph_combo = QComboBox(); self.dph_combo.setMinimumWidth(80)
+        self.dph_combo = QComboBox(); self.dph_combo.setMinimumWidth(theme.px(80))
         dph_edit = button("Sazby…", "ghost", "Upravit sazby DPH")
         dph_box = QHBoxLayout(); dph_box.setSpacing(4); dph_box.addWidget(self.dph_combo); dph_box.addWidget(dph_edit)
         b = QVBoxLayout(); b.setSpacing(2); b.addWidget(label("Sazba DPH", "muted")); b.addLayout(dph_box); h.addLayout(b)
@@ -344,7 +460,7 @@ class MainWindow(QMainWindow):
         h.addSpacing(10)
         self.clear_btn = button("Smazat zakázku", "danger")
         self.export_btn = button("Export do PDF", "primary", "Vytvoří zakázkový list A6 (Ctrl+P)")
-        self.export_btn.setMinimumHeight(38)
+        self.export_btn.setMinimumHeight(theme.px(38))
         self.orient = QComboBox()
         self.orient.addItem("A6 na výšku", PORTRAIT); self.orient.addItem("A6 na šířku", LANDSCAPE)
         self.orient.setToolTip("Formát zakázkového listu")
@@ -352,7 +468,7 @@ class MainWindow(QMainWindow):
         self.orient.setCurrentIndex(max(0, self.orient.findData(saved)))
         self.orient.currentIndexChanged.connect(
             lambda _: QSettings("SKLOVA", "KalkulaceSkla").setValue("pdf_orientation", self.orient.currentData()))
-        self.orient.setMinimumHeight(38)
+        self.orient.setMinimumHeight(theme.px(38))
         h.addWidget(self.clear_btn); h.addWidget(self.orient); h.addWidget(self.export_btn)
 
         self._fill_dph()
@@ -393,7 +509,8 @@ class MainWindow(QMainWindow):
         dlg = factory(self.db, self)
         dlg.exec()
         if dlg.changed:
-            self._reload_catalogue()
+            for win in list(_WINDOWS):
+                win._reload_catalogue()
             self.statusBar().showMessage("Ceník upraven. Rozpracovaná zakázka si ponechává původní ceny materiálů a úkonů.", 8000)
 
     # ------------------------------------------------------------- zakázka
@@ -468,7 +585,7 @@ class MainWindow(QMainWindow):
                 wid.deleteLater()
         if not self.order.lists:
             empty = QFrame(); ev = QVBoxLayout(empty); ev.setContentsMargins(30, 60, 30, 30)
-            pane = GlassPane(1.4, 1); pane.set_state(1.4, 1, set()); pane.setFixedSize(120, 90)
+            pane = GlassPane(1.4, 1); pane.set_state(1.4, 1, set()); pane.setFixedSize(theme.px(120), theme.px(90))
             ev.addWidget(pane, alignment=Qt.AlignHCenter)
             t = label("Zakázka je prázdná", "h2"); t.setAlignment(Qt.AlignCenter); ev.addWidget(t)
             s = label("Vyberte materiál v ceníku vlevo a klikněte na „Přidat do zakázky“ (nebo na něj dvakrát klikněte).", "empty")
@@ -497,12 +614,18 @@ class MainWindow(QMainWindow):
         copy_l = button("+ Kopie 1. vrstvy", "ghost", "Přidat vrstvu ze stejného materiálu jako první vrstva")
         add_l.clicked.connect(lambda _=False, l=lst: self._add_layer(l, False))
         copy_l.clicked.connect(lambda _=False, l=lst: self._add_layer(l, True))
-        head.addWidget(add_l); head.addWidget(copy_l)
         color_btn = button("Barva", "ghost", "Podbarvit položku, aby se v zakázce i na zakázkovém listu lépe hledala")
         color_btn.setIcon(swatch_icon(lst.color))
         color_btn.clicked.connect(lambda _=False, l=lst, b=color_btn: self._pick_color(l, b))
-        head.addWidget(color_btn)
         v.addLayout(head)
+        if self._compact():      # při velkém přiblížení tlačítka na druhý řádek
+            head2 = QHBoxLayout(); head2.setContentsMargins(16, 0, 12, 8); head2.setSpacing(8)
+            head2.addStretch()
+            tools = head2
+            v.addLayout(head2)
+        else:
+            tools = head
+        tools.addWidget(add_l); tools.addWidget(copy_l); tools.addWidget(color_btn)
         if lst.color in ITEM_COLORS:
             _, strong, light, dark = ITEM_COLORS[lst.color]
             tint = dark if theme.MODE == "dark" else light
@@ -540,6 +663,8 @@ class MainWindow(QMainWindow):
         m = item.glass_material
         name = label(f"{m.material.strip()}  <span style='color:{theme.MUTED}'>{num(m.thickness)} mm</span>")
         name.setProperty("role", "price")
+        name.setWordWrap(True)
+        name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # dlouhý název se zalomí
         dims = f"{num(item.size, 4)} m²" + (f"  ·  {item.side_label} cm" if item.has_sides else "")
         dims_tip = ""
         if item.is_shape and item.billing == "bbox" and abs(item.real_area - item.size) > 1e-9:
@@ -564,9 +689,12 @@ class MainWindow(QMainWindow):
         for c, (t, val, role) in enumerate(cols):
             tl = label(t, "muted"); tl.setAlignment(Qt.AlignRight)
             vl = label(money(val), role or ""); vl.setAlignment(Qt.AlignRight)
-            vl.setMinimumWidth(84)
+            vl.setMinimumWidth(theme.px(84))
             prices.addWidget(tl, 0, c); prices.addWidget(vl, 1, c)
-        g.addLayout(prices, 0, 2, 2, 1, Qt.AlignTop | Qt.AlignRight)
+        if self._compact():      # ceny pod popis, ať má název místo
+            g.addLayout(prices, 3, 1, 1, 2, Qt.AlignLeft)
+        else:
+            g.addLayout(prices, 0, 2, 2, 1, Qt.AlignTop | Qt.AlignRight)
 
         acts = QHBoxLayout(); acts.setSpacing(2)
         b_ops = button("Úkony…", "ghost", "Přidat nebo odebrat úkony (řezání, vrtání, …)")
@@ -582,8 +710,16 @@ class MainWindow(QMainWindow):
         b_del.setProperty("kind", "danger")
         b_del.clicked.connect(lambda _=False, it=item: self._remove_item(it))
         acts.addWidget(b_mat); acts.addWidget(b_del)
-        g.addLayout(acts, 2, 2, Qt.AlignRight | Qt.AlignBottom)
+        if self._compact():
+            g.addLayout(acts, 4, 0, 1, 3, Qt.AlignRight)
+            g.setVerticalSpacing(theme.px(4))
+        else:
+            g.addLayout(acts, 2, 2, Qt.AlignRight | Qt.AlignBottom)
         return row
+
+    def _compact(self) -> bool:
+        """Při přiblížení nad 110 % se karty skládají do více řádků."""
+        return theme.ZOOM > 1.1
 
     # ---------------------------------------------------------------- součty
     def _fill_dph(self) -> None:
@@ -702,9 +838,11 @@ class MainWindow(QMainWindow):
             self.settings = app_config.load(self.settings.config_path)
         if res.orientation:
             self.orient.setCurrentIndex(max(0, self.orient.findData(res.orientation)))
-        self.dph_values = self.db.dph_values()
-        self._fill_dph()
-        self._reload_catalogue()
+        for win in list(_WINDOWS):
+            win.settings = self.settings
+            win.dph_values = self.db.dph_values()
+            win._fill_dph()
+            win._reload_catalogue()
         if res.current_order:
             ws = Workspace(order_from_dict(res.current_order, self.operations, self.layers),
                            name=f"Import – {pkg.manifest.get('from') or 'zakázka'}")
@@ -756,9 +894,11 @@ class MainWindow(QMainWindow):
     def _update_tabs(self) -> None:
         for i, ws in enumerate(self.workspaces):
             self.tabbar.setTabText(i, ("● " if ws.dirty else "") + ws.title)
+            self.tabbar.setTabData(i, ws.tab_color)
             self.tabbar.setTabToolTip(i, ws.title + (" – neuložené změny" if ws.dirty else ""))
         self.order_title.setText(self.ws.title)
         self.setWindowTitle(f"{self.ws.title} – Kalkulace skla")
+        self.tabbar.update()
 
     def _close_tab(self, i: int, ask: bool = True) -> bool:
         if not (0 <= i < len(self.workspaces)):
@@ -816,7 +956,7 @@ class MainWindow(QMainWindow):
             if as_new:
                 ws.draft_id = None
         ws.draft_id = draft_store.save_draft(ws.order, ws.name, ws.draft_id,
-                                             str(ws.editing.path) if ws.editing is not None else None)
+                                             str(ws.editing.path) if ws.editing is not None else None, ws.color)
         ws.saved = draft_store.snapshot(ws.order)
         self._update_tabs()
         self.statusBar().showMessage(f"Zakázka „{ws.name}“ uložena.", 6000)
@@ -834,45 +974,137 @@ class MainWindow(QMainWindow):
             self._update_tabs()
 
     def _open_drafts(self) -> None:
-        open_ids = {ws.draft_id for ws in self.workspaces if ws.draft_id}
+        open_ids = {ws.draft_id for win in _WINDOWS for ws in win.workspaces if ws.draft_id}
         dlg = DraftsDialog(open_ids, self)
         accepted = dlg.exec() == QDialog.Accepted
-        for ws in self.workspaces:  # přejmenování / smazání na stránce
-            if ws.draft_id in getattr(dlg, "renamed", {}):
-                ws.name = dlg.renamed[ws.draft_id]
-            if ws.draft_id in getattr(dlg, "deleted", set()):
-                ws.draft_id = None
-                ws.saved = ""   # už není uložená
-        self._update_tabs()
+        for win in list(_WINDOWS):
+            for ws in win.workspaces:  # přejmenování / smazání na stránce
+                if ws.draft_id in getattr(dlg, "renamed", {}):
+                    ws.name = dlg.renamed[ws.draft_id]
+                if ws.draft_id in getattr(dlg, "deleted", set()):
+                    ws.draft_id = None
+                    ws.saved = ""   # už není uložená
+            win._update_tabs()
         if not accepted:
             return
         if dlg.new_order:
             self._add_tab(self._new_workspace())
             return
         if dlg.chosen is not None:
-            self._open_draft(dlg.chosen.id)
+            if dlg.new_window:
+                self._open_draft_window(dlg.chosen.id)
+            else:
+                self._open_draft(dlg.chosen.id)
 
-    def _open_draft(self, draft_id: str, activate: bool = True) -> None:
-        for i, ws in enumerate(self.workspaces):
-            if ws.draft_id == draft_id:
-                if activate:
-                    self.tabbar.setCurrentIndex(i)
-                return
+    def _find_open(self, draft_id: str):
+        """Okno a záložka, kde je zakázka už otevřená (v kterémkoli okně)."""
+        for win in _WINDOWS:
+            for i, ws in enumerate(win.workspaces):
+                if ws.draft_id == draft_id:
+                    return win, i
+        return None, -1
+
+    def _focus_tab(self, win: "MainWindow", i: int) -> None:
+        win.tabbar.setCurrentIndex(i)
+        if win is not self:
+            win.showNormal() if win.isMinimized() else None
+            win.raise_(); win.activateWindow()
+            self.statusBar().showMessage("Zakázka je už otevřená v jiném okně – přepnuto na něj.", 5000)
+
+    def _load_workspace(self, draft_id: str) -> Workspace | None:
         d = draft_store.load_draft(draft_id)
         if d is None:
-            return
+            return None
         editing = None
         if d.editing_path:
             from ..history import list_orders
             editing = next((r for r in list_orders(self.settings) if str(r.path) == d.editing_path), None)
-        ws = Workspace(order_from_dict(d.data, self.operations, self.layers), d.name, d.id, editing=editing)
+        ws = Workspace(order_from_dict(d.data, self.operations, self.layers), d.name, d.id, editing=editing,
+                       color=d.tab_color)
         ws.saved = draft_store.snapshot(ws.order)
-        # prázdnou nepoužitou záložku nahradit
+        return ws
+
+    def _open_draft(self, draft_id: str, activate: bool = True, replace_empty: bool = False) -> None:
+        win, i = self._find_open(draft_id)
+        if win is not None:
+            if activate:
+                self._focus_tab(win, i)
+            return
+        ws = self._load_workspace(draft_id)
+        if ws is None:
+            return
+        # při obnově po spuštění nahradit úvodní prázdnou záložku; jinak vždy nová záložka
         cur = self.ws
-        if not cur.order.lists and not cur.draft_id and cur.editing is None and len(self.workspaces) == 1:
+        if replace_empty and not cur.order.lists and not cur.draft_id and cur.editing is None \
+                and len(self.workspaces) == 1:
             self.workspaces = []
             self.tabbar.blockSignals(True); self.tabbar.removeTab(0); self.tabbar.blockSignals(False)
         self._add_tab(ws)
+
+    def _open_draft_window(self, draft_id: str) -> None:
+        win, i = self._find_open(draft_id)
+        if win is not None:
+            if len(win.workspaces) > 1:       # otevřená v záložce → přesunout do vlastního okna
+                win._detach_tab(i)
+            else:
+                self._focus_tab(win, i)
+            return
+        ws = self._load_workspace(draft_id)
+        if ws is not None:
+            self._new_window([ws])
+
+    def _new_window(self, workspaces: list[Workspace] | None = None) -> "MainWindow":
+        win = MainWindow(self.settings, self.db, initial=workspaces or None, restore=False)
+        win.orient.setCurrentIndex(self.orient.currentIndex())
+        w, h = min(self.width(), theme.px(1440)), min(self.height(), theme.px(860))
+        win.resize(int(w * 0.9), int(h * 0.9))
+        win.move(self.pos() + QPoint(theme.px(36), theme.px(36)))
+        win.show(); win.raise_(); win.activateWindow()
+        return win
+
+    def _detach_tab(self, i: int) -> None:
+        """Přesune zakázku ze záložky do nového okna (bez ptaní – nic se neztratí)."""
+        if not (0 <= i < len(self.workspaces)):
+            return
+        ws = self.workspaces[i]
+        self._close_tab(i, ask=False)
+        self._new_window([ws])
+
+    def _tab_menu(self, pos) -> None:
+        i = self.tabbar.tabAt(pos)
+        if i < 0:
+            return
+        ws = self.workspaces[i]
+        menu = QMenu(self)
+        menu.addAction("Přejmenovat…", lambda: self._rename_tab(i))
+        colors = menu.addMenu(swatch_icon(ws.tab_color), "Barva záložky")
+        auto = colors.addAction("Podle barvy položek")
+        auto.setCheckable(True); auto.setChecked(ws.color is None)
+        auto.triggered.connect(lambda: self._set_tab_color(ws, None))
+        none = colors.addAction(swatch_icon(None), "Bez barvy")
+        none.setCheckable(True); none.setChecked(ws.color == "none")
+        none.triggered.connect(lambda: self._set_tab_color(ws, "none"))
+        colors.addSeparator()
+        for key, (name, *_rest) in ITEM_COLORS.items():
+            act = colors.addAction(swatch_icon(key), name)
+            act.setCheckable(True); act.setChecked(ws.color == key)
+            act.triggered.connect(lambda _=False, k=key: self._set_tab_color(ws, k))
+        menu.addSeparator()
+        win_act = menu.addAction("Otevřít v novém okně", lambda: self._detach_tab(self.workspaces.index(ws)))
+        win_act.setEnabled(len(self.workspaces) > 1 or bool(ws.order.lists))
+        menu.addAction("Uložit", lambda: self._save_ws(ws))
+        menu.addSeparator()
+        menu.addAction("Zavřít", lambda: self._close_tab(self.workspaces.index(ws)))
+        menu.exec(self.tabbar.mapToGlobal(pos))
+
+    def _set_tab_color(self, ws: Workspace, key: str | None) -> None:
+        ws.color = key
+        if ws.draft_id:   # barva záložky není změna zakázky – uloží se rovnou
+            try:
+                draft_store.set_draft_color(ws.draft_id, key)
+            except (OSError, ValueError):
+                pass
+        self._update_tabs()
 
     def _restore_tabs(self) -> None:
         s = QSettings("SKLOVA", "KalkulaceSkla")
@@ -881,7 +1113,7 @@ class MainWindow(QMainWindow):
             ids = [ids]
         active = s.value("active_draft", "")
         for draft_id in ids:
-            self._open_draft(draft_id, activate=False)
+            self._open_draft(draft_id, activate=False, replace_empty=True)
         for i, ws in enumerate(self.workspaces):
             if ws.draft_id and ws.draft_id == active:
                 self.tabbar.setCurrentIndex(i)
@@ -893,9 +1125,17 @@ class MainWindow(QMainWindow):
                 if not self._confirm_unsaved(ws):
                     e.ignore()
                     return
+        if [w for w in _WINDOWS if w is not self]:
+            # zavírá se jen jedno z oken – ostatní běží dál, poslední okno uloží své záložky
+            if self in _WINDOWS:
+                _WINDOWS.remove(self)
+            e.accept()
+            return
         s = QSettings("SKLOVA", "KalkulaceSkla")
         s.setValue("open_drafts", [ws.draft_id for ws in self.workspaces if ws.draft_id])
         s.setValue("active_draft", self.ws.draft_id or "")
+        if self in _WINDOWS:
+            _WINDOWS.remove(self)
         e.accept()
 
     def _about(self) -> None:

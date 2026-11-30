@@ -109,7 +109,7 @@ class Stepper(QWidget):
         lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(4)
         self.minus = button("−", "step", "Ubrat")
         self.plus = button("+", "step", "Přidat")
-        self.lbl = label(); self.lbl.setMinimumWidth(42); self.lbl.setAlignment(Qt.AlignCenter)
+        self.lbl = label(); self.lbl.setMinimumWidth(theme.px(42)); self.lbl.setAlignment(Qt.AlignCenter)
         self.lbl.setProperty("role", "price")
         lay.addWidget(self.minus); lay.addWidget(self.lbl); lay.addWidget(self.plus)
         self.minus.clicked.connect(lambda: self._set(self._v - 1))
@@ -149,9 +149,9 @@ class GlassPane(QWidget):
         self.setMouseTracking(interactive)
         if interactive:
             self.setCursor(Qt.PointingHandCursor)
-            self.setMinimumSize(320, 240)
+            self.setMinimumSize(theme.px(320), theme.px(240))
         else:
-            self.setFixedSize(64, 52)
+            self.setFixedSize(theme.px(64), theme.px(52))
 
     # -- data -------------------------------------------------------------------
     def set_state(self, width_m: float, height_m: float, lit: set[str], has_sides: bool = True) -> None:
@@ -215,7 +215,7 @@ class GlassPane(QWidget):
             p.restore()
         else:
             p.setPen(QPen(QColor(theme.MUTED)))
-            f = QFont(p.font()); f.setPointSizeF(7.5); p.setFont(f)
+            f = QFont(p.font()); f.setPointSizeF(theme.pt(7.5)); p.setFont(f)
             p.drawText(box, Qt.AlignCenter, "m²")
         for side, poly in sides:
             lit = side.label in self.lit
@@ -231,7 +231,7 @@ class GlassPane(QWidget):
             p.drawPath(path)
         if self.show_labels and self.has_sides:
             c = outline.boundingRect().center()
-            f = QFont(p.font()); f.setPointSizeF(9.5); f.setBold(True); p.setFont(f)
+            f = QFont(p.font()); f.setPointSizeF(theme.pt(9.5)); f.setBold(True); p.setFont(f)
             for side, poly in sides:
                 mid = _polyline_mid(poly)
                 d = mid - c
@@ -377,7 +377,7 @@ def make_table(model, stretch_col: int = 1) -> QTableView:
     t.setEditTriggers(QAbstractItemView.NoEditTriggers)
     t.setAlternatingRowColors(True)
     t.verticalHeader().hide()
-    t.verticalHeader().setDefaultSectionSize(28)
+    t.verticalHeader().setDefaultSectionSize(theme.px(28))
     t.setShowGrid(False)
     t.setWordWrap(False)
     h = t.horizontalHeader()
@@ -385,7 +385,7 @@ def make_table(model, stretch_col: int = 1) -> QTableView:
     h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     h.setSectionResizeMode(QHeaderView.ResizeToContents)
     h.setSectionResizeMode(stretch_col, QHeaderView.Stretch)
-    h.setMinimumSectionSize(44)
+    h.setMinimumSectionSize(theme.px(44))
     t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
     t.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
     return t

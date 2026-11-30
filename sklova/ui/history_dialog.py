@@ -9,6 +9,7 @@ from ..config import Settings
 from ..domain import money
 from ..history import OrderRecord, forget, list_orders
 from ..pdf_export import open_file
+from . import theme
 from .widgets import FilterProxy, SimpleTableModel, button, label, make_table
 
 
@@ -17,7 +18,7 @@ class HistoryDialog(QDialog):
         super().__init__(parent)
         self.settings = settings
         self.setWindowTitle("Zakázkové listy")
-        self.resize(900, 580)
+        self.resize(theme.size(900, 580))
         lay = QVBoxLayout(self); lay.setContentsMargins(20, 18, 20, 18); lay.setSpacing(10)
         lay.addWidget(label("Zakázkové listy", "h1"))
         self.info = label("", "muted"); lay.addWidget(self.info)
@@ -25,7 +26,7 @@ class HistoryDialog(QDialog):
         row = QHBoxLayout()
         self.search = QLineEdit(); self.search.setPlaceholderText("Hledat číslo, datum nebo materiál…")
         self.search.setClearButtonEnabled(True)
-        self.year = QComboBox(); self.year.setMinimumWidth(130)
+        self.year = QComboBox(); self.year.setMinimumWidth(theme.px(130))
         row.addWidget(self.search, 1); row.addWidget(self.year)
         lay.addLayout(row)
 
