@@ -54,16 +54,20 @@ jobs:
           Get-ChildItem dist -File | Format-Table Name, Length
 
       - uses: actions/upload-artifact@v4
+        continue-on-error: true   # plné úložiště artefaktů nesmí zastavit vydání
         with:
+          retention-days: 3
           name: KalkulaceSkla-${{ steps.ver.outputs.version }}
           path: |
             dist/KalkulaceSkla-Setup-*.exe
             dist/KalkulaceSkla-portable-*.zip
 
       - name: Přiložit soubory k vydání (release)
-        if: github.event_name == 'release'
+        if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
         uses: softprops/action-gh-release@v2
         with:
+          # ruční spuštění přiloží soubory k vydání v<verze> (např. po chybě při vydání)
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.ver.outputs.version) || github.ref_name }}
           files: |
             dist/KalkulaceSkla-Setup-*.exe
             dist/KalkulaceSkla-portable-*.zip
