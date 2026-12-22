@@ -10,6 +10,7 @@ Pojmy:
 from __future__ import annotations
 
 import math
+from decimal import ROUND_HALF_UP, Decimal
 from dataclasses import dataclass, field
 from typing import Iterable
 
@@ -17,6 +18,15 @@ from .shapes import ShapeGeom, polygon
 
 #: Minimální cena za kus, minimální cena řezání a min. cena opracování hran (Kč)
 MIN_PRICE = 50.0
+#: Kategorie ceníku materiálů, které se nabízejí vždy (i když v nich zatím nic není)
+EXTRA_CATEGORIES = ("Rámování", "Autozrcátka")
+#: Kusy do této plochy (m²) nemají minimum na každý kus – 50 Kč platí na celou položku
+SMALL_AREA = 0.05
+
+
+def round_kc(x: float) -> float:
+    """Zaokrouhlení na celé koruny (0,50 nahoru)."""
+    return float(Decimal(str(round(x, 6))).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
 # Interní ID "systémových" úkonů, které se odvozují z ceny materiálu
 ID_CUTTING = -2
@@ -125,8 +135,11 @@ class OrderMaterial:
         m, s = self.glass_material, self.size
         ops = []
         cut = GlassOperation("Řezání skla", "m2", m.cutting_price_m2, ID_CUTTING)
-        # řezání má minimální cenu 50 Kč
-        ops.append(OrderOperation(cut, s, max(cut.price_per_unit * s, MIN_PRICE), True, self))
+        # řezání má minimální cenu 50 Kč (u malých kusů platí jen minimum na celou položku)
+        cut_price = cut.price_per_unit * s
+        if s > SMALL_AREA + 1e-12:
+            cut_price = max(cut_price, MIN_PRICE)
+        ops.append(OrderOperation(cut, s, cut_price, True, self))
         irr = GlassOperation("Nepravidelný tvar", "m2", m.irregular_shape_price_m2, ID_IRREGULAR)
         ops.append(OrderOperation(irr, s, irr.price_per_unit * s, True, self))
         if m.tempered_price_m2 > 0:
@@ -150,6 +163,11 @@ class OrderMaterial:
         return f"{self.geom.name} {dims}" if self.is_shape else dims
 
     @property
+    def is_small(self) -> bool:
+        """Kus do 0,05 m² – minimum 50 Kč se nepočítá za kus, ale za celou položku."""
+        return self.size <= SMALL_AREA + 1e-12
+
+    @property
     def real_area(self) -> float:
         """Skutečná plocha tvaru v m² (u obdélníku = plocha)."""
         return self.geom.area / 10000 if self.geom is not None else self.size
@@ -165,21 +183,23 @@ class OrderMaterial:
 
     @property
     def balance_price(self) -> float:
-        """Dorovnání na minimální cenu 50 Kč za kus."""
+        """Dorovnání na minimální cenu 50 Kč za kus (malé kusy řeší minimum položky)."""
         base = self.price_material + self.price_operations
-        if base / self.count >= MIN_PRICE:
+        if self.is_small or base / self.count >= MIN_PRICE:
             return 0.0
         return MIN_PRICE * self.count - base
 
     @property
     def final_price(self) -> float:
         base = self.price_material + self.price_operations
-        if base / self.count < MIN_PRICE:
+        if not self.is_small and base / self.count < MIN_PRICE:
             return MIN_PRICE * self.count
         return base
 
     @property
     def _min_edge_operation(self) -> float:
+        if self.is_small:
+            return 0.0
         edges = [o for o in self.glass_operations if o.unit == "mm"]
         if not edges:
             return 0.0
@@ -342,13 +362,40 @@ class OrderMaterialList:
         return sum(i.price_operations * self.order_count for i in self.items)
 
     @property
+    def is_small(self) -> bool:
+        """Kusy do 0,05 m²: minimum 50 Kč platí na celou položku (všechny kusy dohromady)."""
+        return bool(self.items) and self.first.is_small
+
+    @property
+    def area_piece(self) -> float:
+        """Plocha jednoho kusu (m²)."""
+        return self.first.size if self.items else 0.0
+
+    @property
+    def area_total(self) -> float:
+        """Plocha všech kusů položky (m²)."""
+        return self.area_piece * self.order_count
+
+    @property
+    def computed_total(self) -> float:
+        """Spočítaná cena bez minima na položku."""
+        return sum(i.final_price for i in self.items) * self.order_count + self.layer_price
+
+    @property
+    def item_minimum(self) -> float:
+        """Dorovnání malých kusů na 50 Kč za celou položku."""
+        if not self.is_small:
+            return 0.0
+        return max(0.0, MIN_PRICE - self.computed_total)
+
+    @property
     def balance_price(self) -> float:
-        return sum(i.balance_price * self.order_count for i in self.items)
+        return sum(i.balance_price * self.order_count for i in self.items) + self.item_minimum
 
     @property
     def total(self) -> float:
         """Cena bez DPH (GetAllPrice)."""
-        return sum(i.final_price for i in self.items) * self.order_count + self.layer_price
+        return self.computed_total + self.item_minimum
 
     @property
     def dph(self) -> float:
@@ -395,16 +442,31 @@ class Order:
         self.lists.clear()
 
     @property
-    def total(self) -> float:
+    def total_exact(self) -> float:
+        """Cena bez DPH přesně (nezaokrouhlená)."""
         return sum(l.total for l in self.lists)
 
     @property
+    def total(self) -> float:
+        """Cena bez DPH zaokrouhlená na celé koruny – z ní se počítá DPH."""
+        return round_kc(self.total_exact)
+
+    @property
     def dph(self) -> float:
-        return sum(l.dph for l in self.lists)
+        return round(self.total * self.dph_value / 100.0, 2)
 
     @property
     def total_with_dph(self) -> float:
-        return sum(l.total_with_dph for l in self.lists)
+        return self.total + self.dph
+
+    @property
+    def dph_exact(self) -> float:
+        return self.total_exact * self.dph_value / 100.0
+
+    @property
+    def total_with_dph_exact(self) -> float:
+        """Cena s DPH spočítaná z nezaokrouhlené ceny."""
+        return self.total_exact + self.dph_exact
 
 
 # ---------------------------------------------------------------------------

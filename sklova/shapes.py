@@ -168,21 +168,64 @@ def _arch(p):
     return polygon("Oblouk nahoře", [(0, H), (w, H), (w, ha), (0, ha)], arcs={2: arc_pts})
 
 
+def _l_shape(p):
+    w, h, t, d = p["w"], p["h"], p["t"], p["d"]   # dole, levá, horní šířka, hloubka výřezu
+    if min(w, h, t, d) <= 0:
+        return _error("L tvar", "Zadejte všechny rozměry.")
+    if t >= w or d >= h:
+        return _error("L tvar", "Výřez musí být menší než celé sklo (E < A a D < F).")
+    return polygon("L tvar", [(0, h), (w, h), (w, d), (t, d), (t, 0), (0, 0)])
+
+
+def _u_shape(p):
+    w, h, l, n, d = p["w"], p["h"], p["l"], p["n"], p["d"]   # dole, boky, levé rameno, výřez, hloubka
+    if min(w, h, l, n, d) <= 0:
+        return _error("U tvar", "Zadejte všechny rozměry.")
+    if l + n >= w:
+        return _error("U tvar", "Levé rameno + výřez musí být menší než strana A (zbude pravé rameno).")
+    if d >= h:
+        return _error("U tvar", "Hloubka výřezu musí být menší než výška boků.")
+    return polygon("U tvar", [(0, h), (w, h), (w, 0), (l + n, 0), (l + n, d), (l, d), (l, 0), (0, 0)])
+
+
+def _half_circle(p):
+    w, h = p["w"], p["h"]   # průměr (rovná strana dole), výška oblouku
+    if w <= 0 or h <= 0:
+        return _error("Půlkruh", "Zadejte průměr a výšku.")
+    rx = w / 2
+    name = "Půlkruh" if abs(h - rx) < 1e-9 else "Půlelipsa"
+    arc = [(rx + rx * math.cos(math.pi * k / 180), h - h * math.sin(math.pi * k / 180)) for k in range(1, 180)]
+    g = polygon(name, [(0, h), (w, h)], arcs={1: arc})
+    return g
+
+
 SHAPES: list[ShapeDef] = [
-    ShapeDef("rect", "Obdélník", [("w", "Šířka (strana A)", 100), ("h", "Výška (strana B)", 50)], _rect),
+    ShapeDef("rect", "Obdélník", [("w", "Strana A", 100), ("h", "Strana B", 50)], _rect,
+             "A = vodorovná strana (nahoře i dole), B = svislá strana."),
     ShapeDef("ellipse", "Kruh / elipsa", [("w", "Průměr vodorovně", 60), ("h", "Průměr svisle", 60)], _ellipse,
              "Pro kruh zadejte oba průměry stejně."),
-    ShapeDef("triangle", "Trojúhelník", [("a", "Základna A", 80), ("b", "Levá strana", 60), ("c", "Pravá strana", 60)],
-             _triangle),
-    ShapeDef("trapezoid", "Lichoběžník", [("a", "Šířka dole", 100), ("b", "Šířka nahoře", 60), ("h", "Výška", 50)],
-             _trapezoid),
-    ShapeDef("rtrapezoid", "Šikmý lichoběžník", [("a", "Šířka dole", 100), ("b", "Šířka nahoře", 60),
-                                                  ("h", "Výška (levá strana)", 50)], _right_trapezoid,
-             "Levá strana je svislá, pravá šikmá – typicky okno u schodů."),
-    ShapeDef("cut", "Zkosený roh", [("w", "Šířka", 100), ("h", "Výška", 60), ("cx", "Zkosení vodorovně", 20),
-                                    ("cy", "Zkosení svisle", 20)], _cut_corner, "Zkosený je pravý horní roh."),
-    ShapeDef("arch", "Oblouk nahoře", [("w", "Šířka", 80), ("hs", "Výška boků", 100), ("ha", "Výška oblouku", 20)],
-             _arch, "Horní strana je kruhový oblouk."),
+    ShapeDef("half", "Půlkruh", [("w", "Strana A (průměr)", 80), ("h", "Výška oblouku", 40)], _half_circle,
+             "Rovná strana A dole, oblouk B nahoře. Výška = polovina průměru dává přesný půlkruh, jiná výška půlelipsu."),
+    ShapeDef("triangle", "Trojúhelník", [("a", "Strana A (základna)", 80), ("b", "Strana B (levá)", 60),
+                                         ("c", "Strana C (pravá)", 60)], _triangle),
+    ShapeDef("trapezoid", "Lichoběžník", [("a", "Strana A (dole)", 100), ("b", "Strana C (nahoře)", 60),
+                                          ("h", "Výška", 50)], _trapezoid,
+             "Souměrný lichoběžník – šikmé strany B a D jsou stejně dlouhé."),
+    ShapeDef("rtrapezoid", "Šikmý lichoběžník", [("a", "Strana A (dole)", 100), ("b", "Strana C (nahoře)", 60),
+                                                  ("h", "Strana D (levá, svislá)", 50)], _right_trapezoid,
+             "Levá strana D je svislá, pravá B šikmá – typicky okno u schodů."),
+    ShapeDef("cut", "Zkosený roh", [("w", "Strana A (dole)", 100), ("h", "Strana E (levá)", 60),
+                                    ("cx", "Zkosení vodorovně", 20), ("cy", "Zkosení svisle", 20)], _cut_corner,
+             "Zkosený je pravý horní roh (strana C). Zrcadlením ho dáte na jiný roh."),
+    ShapeDef("arch", "Oblouk nahoře", [("w", "Strana A (dole)", 80), ("hs", "Strany B a D (boky)", 100),
+                                       ("ha", "Výška oblouku", 20)], _arch, "Horní strana C je kruhový oblouk."),
+    ShapeDef("lshape", "L tvar", [("w", "Strana A (dole)", 100), ("h", "Strana F (levá)", 80),
+                                  ("t", "Strana E (nahoře)", 40), ("d", "Strana D (hloubka výřezu)", 40)], _l_shape,
+             "Výřez je vpravo nahoře. Zrcadlením ho přesunete na jiný roh."),
+    ShapeDef("ushape", "U tvar", [("w", "Strana A (dole)", 100), ("h", "Strany B a H (boky)", 80),
+                                  ("l", "Strana G (levé rameno)", 30), ("n", "Strana E (šířka výřezu)", 40),
+                                  ("d", "Strany D a F (hloubka výřezu)", 40)], _u_shape,
+             "Výřez je nahoře; pravé rameno C dopočítá aplikace. Zrcadlením svisle bude výřez dole."),
 ]
 SHAPE_BY_KEY = {s.key: s for s in SHAPES}
 
@@ -328,6 +371,22 @@ def fillet(g: ShapeGeom, radii: dict[int, float] | list[float], name: str | None
 
 def num_cm(v: float) -> str:
     return (f"{v:.1f}").rstrip("0").rstrip(".").replace(".", ",")
+
+
+def mirror(g: ShapeGeom, horizontal: bool = True) -> ShapeGeom:
+    """Zrcadlení tvaru vodorovně (zleva doprava) nebo svisle. Popisky zůstávají u svých stran."""
+    if not g.valid:
+        return g
+    x0, y0, bw, bh = g.bbox
+    if horizontal:
+        f = lambda p: (2 * x0 + bw - p[0], p[1])
+    else:
+        f = lambda p: (p[0], 2 * y0 + bh - p[1])
+    sides = [Side(sd.label, [f(q) for q in reversed(sd.points)], sd.arc) for sd in reversed(g.sides)]
+    if len(sides) > 1:   # zachovat začátek obrysu u strany A
+        i = next((k for k, sd in enumerate(sides) if sd.label == g.sides[0].label), 0)
+        sides = sides[i:] + sides[:i]
+    return ShapeGeom(g.name, sides)
 
 
 def custom(points: list[Point], bulges: list[float] | None = None,

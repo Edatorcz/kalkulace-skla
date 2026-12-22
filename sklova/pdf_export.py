@@ -65,7 +65,8 @@ def _order_rows(order: Order) -> list[tuple[list[str], str | None, bool]]:
         for item in lst.items:
             m = item.glass_material
             first = [m.material, f"{num(m.thickness)} mm", count,
-                     item.side_label if item.has_sides else "—", num(item.size, 4)]
+                     item.side_label if item.has_sides else "—",
+                     num(item.size, 4) + (f"<br/>Σ {num(item.size * lst.order_count, 4)}" if lst.order_count > 1 else "")]
             ops = item.glass_operations
             if not ops:
                 rows.append((first + ["", ""], lst.color, True))
@@ -137,7 +138,11 @@ def build_pdf(order: Order, settings: Settings, path: Path, number: str, orienta
     story += [t, Spacer(1, 3 * mm)]
 
     # Souhrn
-    sums = [("Cena bez DPH", money(order.total)), ("Sazba DPH", f"{num(order.dph_value)} %"),
+    small = ParagraphStyle("s", parent=cell, fontSize=fs * 0.85, textColor=RULE)
+    exact = ""
+    if abs(order.total_exact - order.total) > 0.004:
+        exact = f"<br/><font size={fs * 0.85:.1f} color='#6B8580'>přesně {money(order.total_exact)}</font>"
+    sums = [("Cena bez DPH", money(order.total) + exact), ("Sazba DPH", f"{num(order.dph_value)} %"),
             ("DPH", money(order.dph)), ("Cena celkem", money(order.total_with_dph))]
     if portrait:
         # na výšku: ceny v jednom řádku, podpis zvlášť přes celou šířku

@@ -1,10 +1,10 @@
 """Hlavní okno – ceník vlevo, rozpracovaná zakázka vpravo, součty dole."""
 from __future__ import annotations
 
-from PySide6.QtCore import QPoint, QSettings, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QPoint, QSettings, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap, QPainter, QPainterPath, QColor, QPen, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QTableView, QTabBar, QInputDialog, QFileDialog, QMenu, QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFrame, QSplitter,
-                               QTabWidget, QLineEdit, QComboBox, QScrollArea, QMessageBox, QDialog, QSizePolicy)
+                               QTabWidget, QLineEdit, QComboBox, QScrollArea, QMessageBox, QDialog, QLayout, QSizePolicy)
 
 from .. import __version__
 from ..config import Settings
@@ -13,7 +13,7 @@ from ..domain import Order, OrderMaterial, OrderMaterialList, money, num
 from ..colors import ITEM_COLORS
 from ..pdf_export import LANDSCAPE, PORTRAIT, export_order
 from . import theme
-from .admin import DphDialog, layers_editor, materials_editor, operations_editor
+from .admin import material_categories, DphDialog, layers_editor, materials_editor, operations_editor
 from .circle import CircleDialog
 from .history_dialog import HistoryDialog
 from .drafts_dialog import DraftsDialog
@@ -24,6 +24,7 @@ from datetime import datetime
 from .transfer_dialog import ExportDialog, ImportDialog
 from .. import config as app_config
 from ..transfer import EXTENSION, apply_import, read_package
+from ..shapes import mirror as mirror_shape
 from ..storage import order_from_dict, order_to_dict
 from .tour import Step, TourOverlay
 from .dialogs import EdgeDialog, MaterialPickerDialog, OperationsDialog
@@ -40,6 +41,14 @@ def app_icon() -> QIcon:
     p.setPen(QPen(QColor(255, 255, 255, 200), 6)); p.drawLine(36, 18, 24, 46)
     p.end()
     return QIcon(pm)
+
+
+def _wrap(lbl) -> None:
+    """Zalamovaný popisek v kartě: smí se zúžit, ale ne pod 120 px (jinak špatně spočítá výšku)."""
+    sp = QSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+    sp.setHeightForWidth(True)
+    lbl.setSizePolicy(sp)
+    lbl.setMinimumWidth(theme.px(120))
 
 
 _WINDOWS: list["MainWindow"] = []   # všechna otevřená okna aplikace
@@ -264,9 +273,12 @@ class MainWindow(QMainWindow):
                  "<b>Vrstvená skla</b> ukazují ostatní ceníky.",
                  lambda: self.catalogue_frame),
             Step("Přidání skla do zakázky",
-                 "Vyberte materiál a klikněte na <b>Přidat do zakázky</b> (nebo na řádek dvakrát). "
-                 "Pak zvolíte <b>tvar skla</b> – obdélník, kruh, trojúhelník, lichoběžník, zkosený roh, "
-                 "oblouk nebo <b>vlastní tvar</b> – a vyplníte rozměry stran. Rohy jde <b>zaoblit</b> (rádius v mm). "
+                 "Vyberte materiál a klikněte na <b>Přidat do zakázky</b> (nebo na řádek dvakrát) – "
+                 "nebo na vybraném materiálu <b>rovnou pište rozměr</b>, Tabem přejdete na další stranu "
+                 "a Enterem sklo přidáte. "
+                 "Tvar skla: obdélník, kruh, půlkruh, trojúhelník, lichoběžníky, zkosený roh, oblouk, "
+                 "<b>L</b> a <b>U tvar</b> nebo <b>vlastní tvar</b>; rozměry se zadávají jako strany A, B, C… "
+                 "podle nákresu. Tvar jde <b>zrcadlit</b> a rohy <b>zaoblit</b> (rádius v mm). "
                  "Vlastní tvar nakreslíte do mřížky: strany mohou být rovné i <b>obloukové</b> a každý roh může mít "
                  "vlastní rádius. "
                  "Plocha, obvod i cena se spočítají samy.",
@@ -278,15 +290,18 @@ class MainWindow(QMainWindow):
                  "Pravým tlačítkem na záložku ji <b>obarvíte</b> nebo <b>otevřete v novém okně</b> "
                  "(záložka jinak přebírá barvu položky).<br><br>"
                  "Každá položka je karta. U kusu skla najdete:<br>"
-                 "• <b>Úkony…</b> – řezání, vrtání, kalení a další práce<br>"
+                 "• <b>Úkony…</b> – řezání, vrtání, kalení a další práce; kliknutím vyberete i víc úkonů naráz, "
+                 "dvojklikem na přidaný úkon změníte jeho množství nebo cenu<br>"
                  "• <b>Hrany…</b> – opracování hran po stranách; na nákresu skla pak svítí zeleně<br>"
                  "• <b>Změnit materiál</b> a <b>Odebrat</b><br><br>"
-                 "V hlavičce karty nastavíte <b>počet kusů</b>, přes <b>+ Vrstva</b> sestavíte vrstvené sklo "
-                 "a tlačítkem <b>Barva</b> položku podbarvíte (i na zakázkovém listu). "
-                 "Oranžově je <b>dorovnání</b> na minimální cenu 50 Kč za kus.",
+                 "V hlavičce karty nastavíte <b>počet kusů</b> (šipkami nebo napsáním), přes <b>+ Vrstva</b> "
+                 "sestavíte vrstvené sklo a tlačítkem <b>Barva</b> položku podbarvíte (i na zakázkovém listu). "
+                 "Oranžově je <b>dorovnání</b> na minimální cenu 50 Kč za kus – u kusů do 0,05 m² platí "
+                 "50 Kč na celou položku a vedle je vidět spočítaná cena.",
                  lambda: self.scroll),
             Step("Součty a DPH",
-                 "Dole vidíte cenu bez DPH, DPH a celkovou cenu. Sazbu vyberete v seznamu, "
+                 "Dole vidíte cenu bez DPH zaokrouhlenou na celé koruny (pod ní nezaokrouhlenou), "
+                 "DPH spočítané ze zaokrouhlené ceny a celkovou cenu. Sazbu vyberete v seznamu, "
                  "tlačítkem <b>Sazby…</b> je upravíte.",
                  lambda: self.totals_frame),
             Step("Zakázkový list",
@@ -372,7 +387,10 @@ class MainWindow(QMainWindow):
         self.mat_proxy = FilterProxy(); self.mat_proxy.setSourceModel(self.mat_model)
         self.mat_table = make_table(self.mat_proxy, 0)
         self.mat_table.doubleClicked.connect(lambda _: self._add_material())
+        self.mat_table.installEventFilter(self)   # číslice nebo Enter na vybraném materiálu = přidat
         mv.addWidget(self.mat_table, 1)
+        self.mat_empty = label("", "amber"); self.mat_empty.setWordWrap(True); self.mat_empty.hide()
+        mv.addWidget(self.mat_empty)
         brow = QHBoxLayout()
         brow.addWidget(label(MATERIAL_HINT, "muted"))
         edit_m = button("Upravit ceník materiálů", "ghost")
@@ -453,7 +471,10 @@ class MainWindow(QMainWindow):
         self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True)
         self.cards_host = QWidget(); self.cards_host.setObjectName("OrderCanvas")
         self.cards = QVBoxLayout(self.cards_host); self.cards.setContentsMargins(0, 4, 6, 16); self.cards.setSpacing(14)
+        self.cards.setSizeConstraint(QLayout.SetMinimumSize)   # karty se nemačkají, zakázka se posouvá
         self.scroll.setWidget(self.cards_host)
+        self.scroll.viewport().installEventFilter(self)   # při změně šířky přepnout kompaktní karty
+        self._last_compact = None
         v.addWidget(self.scroll, 1)
         return w
 
@@ -471,7 +492,12 @@ class MainWindow(QMainWindow):
             b.addLayout(r)
             h.addLayout(b)
 
-        self.t_net = label("", "h2"); block("Cena bez DPH", self.t_net)
+        self.t_net = label("", "h2")
+        self.t_net_exact = label("", "muted")
+        self.t_net_exact.setToolTip("Cena bez DPH se zaokrouhluje na celé koruny a z ní se počítá DPH.")
+        nb = QVBoxLayout(); nb.setSpacing(2)
+        nb.addWidget(label("Cena bez DPH", "muted")); nb.addWidget(self.t_net); nb.addWidget(self.t_net_exact)
+        h.addLayout(nb)
         self.dph_combo = QComboBox(); self.dph_combo.setMinimumWidth(theme.px(80))
         dph_edit = button("Sazby…", "ghost", "Upravit sazby DPH")
         dph_box = QHBoxLayout(); dph_box.setSpacing(4); dph_box.addWidget(self.dph_combo); dph_box.addWidget(dph_edit)
@@ -482,6 +508,9 @@ class MainWindow(QMainWindow):
         g = QVBoxLayout(); g.setSpacing(0)
         g.addWidget(label("Cena celkem s DPH", "muted"), alignment=Qt.AlignRight)
         g.addWidget(self.t_gross, alignment=Qt.AlignRight)
+        self.t_gross_exact = label("", "muted")
+        self.t_gross_exact.setToolTip("Cena s DPH spočítaná z nezaokrouhlené ceny bez DPH.")
+        g.addWidget(self.t_gross_exact, alignment=Qt.AlignRight)
         h.addLayout(g)
         h.addSpacing(10)
         self.clear_btn = button("Smazat zakázku", "danger")
@@ -510,19 +539,19 @@ class MainWindow(QMainWindow):
         self.category.blockSignals(True)
         self.category.clear()
         self.category.addItem("Všechny kategorie", "")
-        seen = []
-        for m in self.materials:
-            c = m.material_category.strip()
-            if c and c.lower() not in [s.lower() for s in seen]:
-                seen.append(c)
-        for c in seen:
+        for c in material_categories(self.materials):
             self.category.addItem(c, c)
         i = self.category.findText(cur)
         self.category.setCurrentIndex(max(i, 0))
         self.category.blockSignals(False)
 
     def _filter(self) -> None:
-        self.mat_proxy.set_filter(self.search.text(), self.category.currentData() or "")
+        cat = self.category.currentData() or ""
+        self.mat_proxy.set_filter(self.search.text(), cat)
+        empty = cat and not any(m.material_category.strip().lower() == cat.lower() for m in self.materials)
+        self.mat_empty.setText(f"V kategorii „{cat}“ zatím nic není – přidejte položky tlačítkem "
+                               f"„Upravit ceník materiálů“." if empty else "")
+        self.mat_empty.setVisible(bool(empty))
 
     def _reload_catalogue(self) -> None:
         self.materials = self.db.materials(); self.mat_model.set_rows(self.materials)
@@ -540,12 +569,24 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage("Ceník upraven. Rozpracovaná zakázka si ponechává původní ceny materiálů a úkonů.", 8000)
 
     # ------------------------------------------------------------- zakázka
-    def _add_material(self) -> None:
+    def eventFilter(self, obj, e):
+        if obj is getattr(getattr(self, "scroll", None), "viewport", lambda: None)() and e.type() == QEvent.Resize:
+            if self._compact() != self._last_compact:
+                QTimer.singleShot(0, self.refresh_order)
+        if obj is getattr(self, "mat_table", None) and e.type() == QEvent.KeyPress:
+            t = e.text()
+            if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+                self._add_material(); return True
+            if t and (t.isdigit() or t in ",.") and selected_object(self.mat_table) is not None:
+                self._add_material(t); return True
+        return super().eventFilter(obj, e)
+
+    def _add_material(self, initial_text: str = "") -> None:
         m = selected_object(self.mat_table)
         if m is None:
             self.statusBar().showMessage("Nejdřív vyberte materiál v tabulce.", 4000)
             return
-        dlg = ShapeAdderDialog(m, self)
+        dlg = ShapeAdderDialog(m, self, initial_text)
         if dlg.exec() != QDialog.Accepted or dlg.result_size <= 0:
             return
         lst = OrderMaterialList(self.layers)
@@ -589,6 +630,18 @@ class MainWindow(QMainWindow):
         EdgeDialog(item, self).exec()
         self.refresh_order()
 
+    def _flip_menu(self, lst: OrderMaterialList, btn) -> None:
+        menu = QMenu(self)
+        menu.addAction("⇋  Zrcadlit vodorovně", lambda: self._flip(lst, True))
+        menu.addAction("⇅  Zrcadlit svisle", lambda: self._flip(lst, False))
+        menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
+
+    def _flip(self, lst: OrderMaterialList, horizontal: bool) -> None:
+        for it in lst.items:          # všechny vrstvy mají stejný tvar
+            if it.geom is not None:
+                it.geom = mirror_shape(it.geom, horizontal)
+        self.refresh_order()
+
     def _pick_color(self, lst: OrderMaterialList, btn) -> None:
         menu = color_menu(self, lst.color, lambda k: self._set_color(lst, k))
         menu.exec(btn.mapToGlobal(btn.rect().bottomLeft()))
@@ -617,6 +670,7 @@ class MainWindow(QMainWindow):
             s = label("Vyberte materiál v ceníku vlevo a klikněte na „Přidat do zakázky“ (nebo na něj dvakrát klikněte).", "empty")
             s.setWordWrap(True); s.setAlignment(Qt.AlignCenter); ev.addWidget(s)
             self.cards.addWidget(empty)
+        self._last_compact = self._compact()
         for i, lst in enumerate(self.order.lists, start=1):
             self.cards.addWidget(self._card(i, lst))
         self.cards.addStretch()
@@ -626,6 +680,8 @@ class MainWindow(QMainWindow):
 
     def _card(self, index: int, lst: OrderMaterialList) -> QWidget:
         card = QFrame(); card.setObjectName("Card")
+        # karta se nikdy nezmáčkne pod svou výšku – při víc položkách se zakázka posouvá
+
         v = QVBoxLayout(card); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
         head = QHBoxLayout(); head.setContentsMargins(16, 10, 12, 10); head.setSpacing(8)
         head.addWidget(label(f"Položka {index}", "h2"))
@@ -664,21 +720,40 @@ class MainWindow(QMainWindow):
         # souhrn položky
         foot = QFrame(); foot.setObjectName("CardFoot")
         fh = QHBoxLayout(foot); fh.setContentsMargins(16, 8, 16, 8); fh.setSpacing(18)
+        left = QVBoxLayout(); left.setSpacing(2)
+        area = f"Plocha  <b>{num(lst.area_piece, 4)} m²</b>"
+        if lst.order_count > 1:
+            area += f" × {lst.order_count} ks = <b>{num(lst.area_total, 4)} m²</b>"
+        al = label(area, "muted"); al.setWordWrap(True); _wrap(al)
+        left.addWidget(al)
         parts = [("Materiál", lst.price_material), ("Úkony", lst.price_operations)]
         if lst.balance_price:
             parts.append(("Dorovnání", lst.balance_price))
         if len(lst) > 1:
             parts.append(("Vrstvení", lst.layer_price))
-        for t, val in parts:
-            l = label(f"{t}  <b>{money(val)}</b>", "amber" if t.startswith("Dorovnání") else "muted")
-            fh.addWidget(l)
-        fh.addStretch()
-        tot = label(f"Bez DPH  {money(lst.total)}", "price"); fh.addWidget(tot)
+        pl = label("    ".join(
+            (f"<span style='color:{theme.AMBER}'>{t}  <b>{money(val)}</b></span>" if t == "Dorovnání"
+             else f"{t}  <b>{money(val)}</b>") for t, val in parts), "muted")
+        pl.setWordWrap(True); _wrap(pl)
+        if lst.item_minimum:
+            pl.setToolTip("Kusy do 0,05 m²: minimum 50 Kč platí na celou položku, ne na každý kus.")
+        left.addWidget(pl)
+        fh.addLayout(left, 1)
+        right = QVBoxLayout(); right.setSpacing(2)
+        tot = label(f"Bez DPH  {money(lst.total)}", "price"); tot.setAlignment(Qt.AlignRight)
+        right.addWidget(tot)
+        if lst.item_minimum:
+            calc = label(f"spočítáno {money(lst.computed_total)} za {lst.order_count} ks", "muted")
+            calc.setAlignment(Qt.AlignRight)
+            calc.setToolTip("Kusy do 0,05 m² mají minimum 50 Kč na celou položku (všechny kusy dohromady).")
+            right.addWidget(calc)
+        fh.addLayout(right)
         v.addWidget(foot)
         return card
 
     def _layer_row(self, lst: OrderMaterialList, n: int, item: OrderMaterial) -> QWidget:
         row = QFrame(); row.setObjectName("Layer")
+
         g = QGridLayout(row); g.setContentsMargins(16, 10, 12, 10); g.setHorizontalSpacing(14); g.setVerticalSpacing(2)
         pane = GlassPane()
         pane.set_geom(item.geom, item.lit_sides(), item.has_sides)
@@ -690,8 +765,9 @@ class MainWindow(QMainWindow):
         name = label(f"{m.material.strip()}  <span style='color:{theme.MUTED}'>{num(m.thickness)} mm</span>")
         name.setProperty("role", "price")
         name.setWordWrap(True)
-        name.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)   # dlouhý název se zalomí
-        dims = f"{num(item.size, 4)} m²" + (f"  ·  {item.side_label} cm" if item.has_sides else "")
+        _wrap(name)   # dlouhý název se zalomí
+        dims = f"{num(item.size, 4)} m²" + (" / ks" if lst.order_count > 1 else "") + \
+            (f"  ·  {item.side_label} cm" if item.has_sides else "")
         dims_tip = ""
         if item.is_shape and item.billing == "bbox" and abs(item.real_area - item.size) > 1e-9:
             dims += "  ·  dle opsaného obdélníku"
@@ -700,11 +776,11 @@ class MainWindow(QMainWindow):
             dims = f"Vrstva {n}  ·  " + dims
         g.addWidget(name, 0, 1)
         dl = label(dims, "muted"); dl.setWordWrap(True); dl.setToolTip(dims_tip)
-        dl.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        _wrap(dl)
         g.addWidget(dl, 1, 1)
         ops = ", ".join(f"{o.operation.operation.strip()}" for o in item.glass_operations) or "bez úkonů"
         ol = label(ops, "muted"); ol.setWordWrap(True)
-        ol.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        _wrap(ol)
         g.addWidget(ol, 2, 1)
         g.setColumnStretch(1, 1)
 
@@ -730,6 +806,10 @@ class MainWindow(QMainWindow):
             b_edge = button("Hrany…", "ghost", "Opracování hran po stranách A–D")
             b_edge.clicked.connect(lambda _=False, it=item: self._edges(it))
             acts.addWidget(b_edge)
+        if item.is_shape and n == 1 and item.geom is not None and len(item.geom.sides) > 1:
+            b_flip = button("Zrcadlit", "ghost", "Překlopit tvar skla vodorovně nebo svisle")
+            b_flip.clicked.connect(lambda _=False, l=lst, b=b_flip: self._flip_menu(l, b))
+            acts.addWidget(b_flip)
         b_mat = button("Změnit materiál", "ghost")
         b_mat.clicked.connect(lambda _=False, it=item: self._change_material(it))
         b_del = button("Odebrat", "danger", "Odebrat tento kus ze zakázky")
@@ -744,8 +824,11 @@ class MainWindow(QMainWindow):
         return row
 
     def _compact(self) -> bool:
-        """Při přiblížení nad 110 % se karty skládají do více řádků."""
-        return theme.ZOOM > 1.1
+        """Při přiblížení nad 110 % nebo v úzkém okně se karty skládají do více řádků."""
+        if theme.ZOOM > 1.1:
+            return True
+        vp = getattr(self, "scroll", None)
+        return vp is not None and vp.viewport().width() < theme.px(740)
 
     # ---------------------------------------------------------------- součty
     def _fill_dph(self) -> None:
@@ -774,6 +857,10 @@ class MainWindow(QMainWindow):
         self.t_net.setText(money(o.total))
         self.t_dph.setText(money(o.dph))
         self.t_gross.setText(money(o.total_with_dph))
+        rounded = abs(o.total_exact - o.total) > 0.004
+        self.t_net_exact.setText(f"nezaokrouhleně {money(o.total_exact)}" if rounded else "")
+        self.t_gross_exact.setText(f"nezaokrouhleně {money(o.total_with_dph_exact)}" if rounded else "")
+        self.t_net_exact.setVisible(rounded); self.t_gross_exact.setVisible(rounded)
         pieces = sum(len(l) * l.order_count for l in o.lists)
         self.order_info.setText(f"{len(o.lists)} položek, {pieces} ks skla" if o.lists else "")
         has = bool(o.lists)

@@ -66,6 +66,12 @@ Lokální sestavení instalátoru: `pip install pyinstaller`,
 | **Zaoblené rohy** – u předvolených tvarů rádius (mm) pro všechny rohy nebo každý zvlášť | – | ✓ nové |
 | **Vlastní tvar z oblouků** – rovné i obloukové strany (ven/dovnitř), rádius v každém rohu, přichycení k vodorovné/svislé, Shift = po 15°, bod zadaný délkou a směrem, vložení a mazání bodů | – | ✓ nové |
 | **Záloha při pádu** – otevřené zakázky se průběžně zálohují (2 s po změně, nejpozději každých 30 s) do složky „Obnova“; po pádu aplikace nabídne při dalším spuštění jejich obnovení. Chyby se zapisují do `chyby.log` | – | ✓ nové |
+| **Nové tvary** – půlkruh / půlelipsa, L tvar, U tvar; rozměry se zadávají jako strany A, B, C… podle nákresu; zrcadlení tvaru (v přidání skla i v kartě) | – | ✓ nové |
+| **Malá skla** – u kusů do 0,05 m² platí minimum 50 Kč na celou položku (ne na kus), vedle je vidět spočítaná cena; plocha za kus i celkem | – | ✓ nové |
+| **Zaokrouhlení** – cena bez DPH na celé Kč, DPH z ní; nezaokrouhlená cena zůstává vidět (i v PDF) | – | ✓ nové |
+| **Úkony** – výběr víc úkonů naráz, úprava množství a ceny přidaného úkonu, Zrušit vrátí změny (i u hran) | – | ✓ nové |
+| **Rychlé zadávání** – na vybraném materiálu rovnou psát rozměr, Enter = přidat; počet kusů jde napsat | – | ✓ nové |
+| **Kategorie Rámování a Autozrcátka** v ceníku materiálů | – | ✓ nové |
 | **Zakázkové listy** – přehled vystavených listů (hledání, filtr podle roku), otevření PDF, **úprava** (zakázka se načte zpět a list se uloží pod stejným číslem), smazání do Koše | – | ✓ nové |
 | **Přenos dat mezi počítači** – export ceníků, zakázkových listů, nastavení a rozpracované zakázky do souboru `.sklova`; import s výběrem po položkách, zobrazením rozdílů (např. „Kč/m² 550 → 599“), listy do složky „Importováno …“; soubor jde otevřít dvojklikem | – | ✓ nové |
 | Úprava ceníků materiálů, úkonů a vrstvení (neuložené změny zvýrazněné žlutě) | ✓ (pořadí číslem) | ✓ + barvy řádků, pořadí přetažením |

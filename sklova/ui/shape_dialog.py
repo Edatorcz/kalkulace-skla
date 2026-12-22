@@ -3,14 +3,14 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QButtonGroup, QCheckBox, QDialog, QFrame, QGridLayout,
                                QHBoxLayout, QHeaderView, QListWidget, QListWidgetItem, QRadioButton,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..domain import GlassMaterial, money, num, parse_number
-from ..shapes import SHAPES, SHAPE_BY_KEY, ShapeGeom, build, corner_info, custom, outward_normal
+from ..shapes import SHAPES, SHAPE_BY_KEY, ShapeGeom, build, corner_info, custom, mirror, outward_normal
 from . import theme
 from .widgets import GlassPane, NumberEdit, _polyline_mid, button, label
 
@@ -437,10 +437,12 @@ def _seg_dist(p, a, b) -> float:
 class ShapeAdderDialog(QDialog):
     """Přidání skla: tvar → rozměry → výpočet. Výsledek čte hlavní okno z atributů result_*."""
 
-    def __init__(self, material: GlassMaterial, parent=None):
+    def __init__(self, material: GlassMaterial, parent=None, initial_text: str = ""):
         super().__init__(parent)
         self.setWindowTitle("Přidání materiálu")
-        self.resize(theme.size(1080, 620))
+        self._initial_text = initial_text
+        self.mirror_h = self.mirror_v = False
+        self.resize(theme.size(1080, 700))
         self.material = material
         self.result_size = 0.0
         self.result_geom: ShapeGeom | None = None
@@ -505,11 +507,22 @@ class ShapeAdderDialog(QDialog):
         self.canvas = ShapeCanvas()
         self.canvas.changed.connect(self._canvas_changed)
         right = QVBoxLayout(); right.addWidget(self.preview, 1); right.addWidget(self.canvas, 1)
+        flips = QHBoxLayout(); flips.setSpacing(6); flips.addStretch()
+        self.flip_h = button("⇋  Zrcadlit vodorovně", "ghost", "Překlopit tvar zleva doprava")
+        self.flip_v = button("⇅  Zrcadlit svisle", "ghost", "Překlopit tvar shora dolů")
+        for b in (self.flip_h, self.flip_v):
+            b.setAutoDefault(False)
+            flips.addWidget(b)
+        self.flip_h.clicked.connect(lambda: self._flip(True))
+        self.flip_v.clicked.connect(lambda: self._flip(False))
+        right.addLayout(flips)
         body.addLayout(right, 5)
         root.addLayout(body, 1)
 
         btns = QHBoxLayout(); btns.addStretch()
         cancel = button("Zrušit"); self.ok = button("Přidat do zakázky", "primary")
+        cancel.setAutoDefault(False)
+        self.ok.setDefault(True)   # Enter v poli s rozměrem = přidat
         btns.addWidget(cancel); btns.addWidget(self.ok)
         root.addLayout(btns)
         cancel.clicked.connect(self.reject)
@@ -533,9 +546,53 @@ class ShapeAdderDialog(QDialog):
         self.edits = {}
         self.round_chk = None
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, self._focus_first)
+
+    def _focus_first(self) -> None:
+        """Po otevření rovnou psát první rozměr (případně s číslicí napsanou v ceníku)."""
+        if not self.edits:
+            return
+        first = next(iter(self.edits.values()))
+        first.setFocus()
+        if self._initial_text:
+            first.setText(self._initial_text); first.setCursorPosition(len(self._initial_text))
+            self._initial_text = ""
+        else:
+            first.selectAll()
+
+    def _flip(self, horizontal: bool) -> None:
+        if self.key == CUSTOM:
+            c = self.canvas
+            if not c.points:
+                return
+            xs, ys = [p[0] for p in c.points], [p[1] for p in c.points]
+            if horizontal:
+                c.points = [(round(max(xs) + min(xs) - x, 2), y) for x, y in c.points]
+            else:
+                c.points = [(x, round(max(ys) + min(ys) - y, 2)) for x, y in c.points]
+            c._emit()
+            return
+        if horizontal:
+            self.mirror_h = not self.mirror_h
+        else:
+            self.mirror_v = not self.mirror_v
+        self._sync_flip_buttons()
+        self._update()
+
+    def _sync_flip_buttons(self) -> None:
+        for b, on in ((self.flip_h, self.mirror_h), (self.flip_v, self.mirror_v)):
+            b.setProperty("kind", "primary" if on and self.key != CUSTOM else "ghost")
+            b.style().unpolish(b); b.style().polish(b)
+
     def _shape_changed(self, _row):
         self._clear_form()
         key = self.key
+        self.mirror_h = self.mirror_v = False
+        self._sync_flip_buttons()
+        for b in (self.flip_h, self.flip_v):
+            b.setVisible(key not in (AREA, "rect", "ellipse"))
         is_custom = key == CUSTOM
         self.canvas.setVisible(is_custom); self.preview.setVisible(not is_custom)
         if key == AREA:
@@ -603,8 +660,8 @@ class ShapeAdderDialog(QDialog):
             self._build_rounding(len(sd.params))
             self.hint.setText(sd.hint)
             self.irregular.setChecked(key != "rect")
-            if self.edits:
-                first = next(iter(self.edits.values())); first.setFocus(); first.selectAll()
+            if self.edits and self.isVisible():
+                self._focus_first()
         self._update()
 
     def _build_rounding(self, row: int) -> None:
@@ -727,6 +784,11 @@ class ShapeAdderDialog(QDialog):
             billed = size
         else:
             g = self.canvas.geometry() if key == CUSTOM else build(key, self._params(), self._radii())
+            if key != CUSTOM and g.valid:
+                if self.mirror_h:
+                    g = mirror(g, True)
+                if self.mirror_v:
+                    g = mirror(g, False)
             self.geom = g
             self.preview.set_geom(g if g.sides else None, set(), True)
             self.irregular.setEnabled(True)

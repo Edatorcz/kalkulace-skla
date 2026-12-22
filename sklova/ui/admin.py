@@ -6,10 +6,10 @@ from typing import Callable
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QTableWidget, QTableWidgetItem, QLineEdit,
-                               QHeaderView, QAbstractItemView, QMessageBox, QListWidget)
+                               QHeaderView, QAbstractItemView, QMessageBox, QListWidget, QComboBox, QCompleter)
 
 from ..database import Database
-from ..domain import GlassMaterial, GlassOperation, Layer, num, parse_number
+from ..domain import EXTRA_CATEGORIES, GlassMaterial, GlassOperation, Layer, num, parse_number
 from . import theme
 from .widgets import button, label, NumberEdit, color_menu, swatch_icon
 
@@ -55,12 +55,13 @@ class PriceListEditor(QDialog):
     def __init__(self, title: str, fields: list[Field], load: Callable[[], list], save: Callable,
                  delete: Callable, add: Callable, factory: Callable[[], object], parent=None,
                  set_color: Callable | None = None, reorder: Callable[[list[int]], None] | None = None,
-                 note: str = ""):
+                 note: str = "", suggestions: dict[str, Callable[[], list[str]]] | None = None):
         super().__init__(parent)
         self.setWindowTitle(title)
         self.fields, self.load, self.save_fn, self.delete_fn, self.add_fn, self.factory = \
             fields, load, save, delete, add, factory
         self.set_color_fn, self.reorder_fn = set_color, reorder
+        self.suggestions = suggestions or {}
         self.C0 = 1  # první sloupec je barva
         self.changed = False
         self.resize(min(1250, 260 + sum(f.width + 14 for f in fields)), 640)
@@ -103,9 +104,14 @@ class PriceListEditor(QDialog):
         new_row = QHBoxLayout(); new_row.setSpacing(6)
         self.new_edits: list[QLineEdit] = []
         for f in fields:
-            e = QLineEdit(); e.setPlaceholderText(f.header); e.setFixedWidth(theme.px(f.width + 8))
-            if f.kind != "text":
-                e.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            if f.attr in self.suggestions:   # rozbalovací nabídka (např. kategorie) – jde i napsat nová
+                e = QComboBox(); e.setEditable(True); e.setInsertPolicy(QComboBox.NoInsert)
+                e.addItems(self.suggestions[f.attr]()); e.setCurrentIndex(-1)
+                e.lineEdit().setPlaceholderText(f.header); e.setFixedWidth(theme.px(f.width + 8))
+            else:
+                e = QLineEdit(); e.setPlaceholderText(f.header); e.setFixedWidth(theme.px(f.width + 8))
+                if f.kind != "text":
+                    e.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             self.new_edits.append(e); new_row.addWidget(e)
         self.add_btn = button("Přidat", "primary")
         new_row.addWidget(self.add_btn); new_row.addStretch()
@@ -140,6 +146,10 @@ class PriceListEditor(QDialog):
             for c, f in enumerate(self.fields):
                 e = QLineEdit(_fmt(getattr(obj, f.attr), f.kind))
                 e.setFrame(False)
+                if f.attr in self.suggestions:
+                    comp = QCompleter(self.suggestions[f.attr](), e)
+                    comp.setCaseSensitivity(Qt.CaseInsensitive); comp.setFilterMode(Qt.MatchContains)
+                    e.setCompleter(comp)
                 if f.kind != "text":
                     e.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 e.textChanged.connect(lambda _t, row=r: self._mark(row))
@@ -206,7 +216,7 @@ class PriceListEditor(QDialog):
     def _add(self) -> None:
         obj = self.factory()
         for f, e in zip(self.fields, self.new_edits):
-            v = _parse(e.text(), f.kind)
+            v = _parse(e.currentText() if isinstance(e, QComboBox) else e.text(), f.kind)
             if v is None:
                 self.msg.setText(f"Pole „{f.header}“ musí být číslo.")
                 e.setFocus(); return
@@ -215,7 +225,10 @@ class PriceListEditor(QDialog):
             self.msg.setText(f"Vyplňte pole „{self.fields[0].header}“."); return
         self.add_fn(obj)
         for e in self.new_edits:
-            e.clear()
+            if isinstance(e, QComboBox):
+                e.setCurrentIndex(-1); e.clearEditText()
+            else:
+                e.clear()
         self.changed = True
         self.msg.setText("Položka přidána.")
         self._fill()
@@ -227,7 +240,17 @@ def materials_editor(db: Database, parent=None) -> PriceListEditor:
                            lambda m: db.delete_material(m.id), db.add_material,
                            lambda: GlassMaterial("", "", 0, 0, 0, 0, 0, 999), parent,
                            set_color=lambda m: db.set_color("Material", m.id, m.color),
-                           reorder=lambda ids: db.reorder("Material", ids))
+                           reorder=lambda ids: db.reorder("Material", ids),
+                           suggestions={"material_category": lambda: material_categories(db.materials())})
+
+
+def material_categories(materials) -> list[str]:
+    """Kategorie z ceníku + vždy nabízené (Rámování, Autozrcátka), bez duplicit."""
+    out: list[str] = []
+    for c in [m.material_category.strip() for m in materials] + list(EXTRA_CATEGORIES):
+        if c and c.lower() not in [x.lower() for x in out]:
+            out.append(c)
+    return out
 
 
 def operations_editor(db: Database, parent=None) -> PriceListEditor:

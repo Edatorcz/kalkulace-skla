@@ -38,12 +38,39 @@ def test_cutting_minimum_50():
 
 
 def test_prices_and_minimum_per_piece():
-    om = item(size=0.04)
-    assert om.price_material == pytest.approx(22)
-    assert om.final_price == 50 and om.balance_price == pytest.approx(28)
+    om = item(size=0.06)                       # nad 0,05 m² → minimum 50 Kč za každý kus
+    assert om.price_material == pytest.approx(33)
+    assert om.final_price == 50 and om.balance_price == pytest.approx(17)
     om.add_from_catalogue(possible(om, "Řezání skla"))
     assert om.price_operations == 50
-    assert om.final_price == pytest.approx(72) and om.balance_price == 0
+    assert om.final_price == pytest.approx(83) and om.balance_price == 0
+
+
+def test_small_pieces_minimum_per_item():
+    """Kusy do 0,05 m²: 50 Kč na celou položku, ne na kus (10 ks 5×5 cm = 50 Kč, spočteno 13,75)."""
+    om = item(size=0.0025)
+    lst = OrderMaterialList(LAYERS, items=[om], order_count=10)
+    assert lst.is_small and lst.computed_total == pytest.approx(13.75)
+    assert lst.total == 50 and lst.item_minimum == pytest.approx(36.25)
+    assert lst.area_piece == 0.0025 and lst.area_total == pytest.approx(0.025)
+    # řezání ani hrany nemají u malých kusů minimum na kus
+    om.add_from_catalogue(possible(om, "Řezání skla"))
+    assert om.price_operations == pytest.approx(0.25)
+    om.add_from_catalogue(possible(om, "Broušená hrana"), 100)
+    assert not any(o.is_edge_balance for o in om.glass_operations)
+    big = OrderMaterialList(LAYERS, items=[item(size=0.2)], order_count=10)
+    assert big.total == pytest.approx(10 * 110) and big.item_minimum == 0
+    assert OrderMaterialList(LAYERS, items=[item(size=0.05)], order_count=1).is_small   # hranice patří k malým
+
+
+def test_rounding_net_then_dph():
+    from sklova.domain import round_kc
+    assert round_kc(1234.5) == 1235 and round_kc(1234.49) == 1234 and round_kc(2.675) == 3
+    o = Order(dph_value=21)
+    o.add(OrderMaterialList(LAYERS, items=[item(size=0.2345)]))   # 128,975 Kč
+    assert o.total_exact == pytest.approx(128.975) and o.total == 129
+    assert o.dph == pytest.approx(27.09) and o.total_with_dph == pytest.approx(156.09)
+    assert o.total_with_dph_exact == pytest.approx(128.975 * 1.21)
 
 
 def test_count_multiplies():
@@ -415,3 +442,23 @@ def test_recovery_sessions(tmp_path):
     c = Recovery(tmp_path); c.start(); c.save([[]]); c.close_clean()
     assert not c.path.exists() and not c.save([[{"dirty": True}]])
     assert Recovery(tmp_path).find_crashed() == []
+
+
+def test_l_u_half_and_mirror():
+    import math
+    from sklova.shapes import build, mirror
+    L = build("lshape", {"w": 100, "h": 80, "t": 40, "d": 40})
+    assert L.valid and L.area == 100 * 80 - 60 * 40 and [s.label for s in L.sides] == list("ABCDEF")
+    U = build("ushape", {"w": 100, "h": 80, "l": 30, "n": 40, "d": 40})
+    assert U.valid and U.area == 8000 - 40 * 40 and len(U.sides) == 8
+    assert not build("ushape", {"w": 100, "h": 80, "l": 60, "n": 40, "d": 40}).valid   # nezbude pravé rameno
+    H = build("half", {"w": 80, "h": 40})
+    assert H.name == "Půlkruh" and abs(H.area - math.pi * 40 ** 2 / 2) < 1 and H.bbox[2:] == (80, 40.0)
+    M = mirror(L, True)
+    assert M.area == L.area and M.bbox == L.bbox and sorted(s.label for s in M.sides) == list("ABCDEF")
+    assert dict((s.label, round(s.length, 6)) for s in M.sides) == dict((s.label, round(s.length, 6)) for s in L.sides)
+    assert (0, 40) in M.outline and (100, 0) in M.outline          # výřez je teď vlevo nahoře
+    V = mirror(L, False)
+    assert (100, 40) in V.outline and (40, 80) in V.outline        # výřez vpravo dole
+    R = build("lshape", {"w": 100, "h": 80, "t": 40, "d": 40}, {i: 5 for i in range(6)})
+    assert R.valid and R.area < L.area

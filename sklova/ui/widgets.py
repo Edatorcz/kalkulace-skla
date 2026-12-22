@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QRectF, Qt, Signal, QPointF, QSortFilterProxyModel, QAbstractTableModel, QModelIndex
-from PySide6.QtGui import QColor, QPainter, QPen, QFont, QPainterPath, QIcon, QPixmap
+from PySide6.QtGui import QColor, QPainter, QPen, QFont, QPainterPath, QIcon, QIntValidator, QPixmap
 from PySide6.QtWidgets import (QLabel, QLineEdit, QPushButton, QWidget, QHBoxLayout, QSizePolicy,
                                QTableView, QHeaderView, QAbstractItemView, QMenu)
 
@@ -100,7 +100,7 @@ class NumberEdit(QLineEdit):
 
 
 class Stepper(QWidget):
-    """[−] hodnota [+]"""
+    """[−] hodnota [+] – číslo jde i přímo napsat (potvrdí se Enterem nebo odchodem z pole)."""
     changed = Signal(int)
 
     def __init__(self, value: int = 1, minimum: int = 1, suffix: str = " ks", parent=None):
@@ -109,12 +109,27 @@ class Stepper(QWidget):
         lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(4)
         self.minus = button("−", "step", "Ubrat")
         self.plus = button("+", "step", "Přidat")
-        self.lbl = label(); self.lbl.setMinimumWidth(theme.px(42)); self.lbl.setAlignment(Qt.AlignCenter)
-        self.lbl.setProperty("role", "price")
-        lay.addWidget(self.minus); lay.addWidget(self.lbl); lay.addWidget(self.plus)
+        self.edit = QLineEdit(); self.edit.setAlignment(Qt.AlignCenter)
+        self.edit.setFixedWidth(theme.px(52))
+        self.edit.setValidator(QIntValidator(minimum, 99999, self.edit))
+        self.edit.setToolTip("Počet kusů – napište číslo a potvrďte Enterem")
+        self.edit.setProperty("role", "price")
+        self.unit = label(suffix.strip(), "muted")
+        lay.addWidget(self.minus); lay.addWidget(self.edit); lay.addWidget(self.unit); lay.addWidget(self.plus)
         self.minus.clicked.connect(lambda: self._set(self._v - 1))
         self.plus.clicked.connect(lambda: self._set(self._v + 1))
+        self.edit.editingFinished.connect(self._typed)
+        self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)   # [−] 12 ks [+] drží pohromadě
         self._render()
+
+    def value(self) -> int:
+        return self._v
+
+    def _typed(self) -> None:
+        t = self.edit.text().strip()
+        if not t.isdigit():
+            self._render(); return
+        self._set(int(t))
 
     def _set(self, v: int) -> None:
         v = max(self._min, v)
@@ -122,9 +137,11 @@ class Stepper(QWidget):
             self._v = v
             self._render()
             self.changed.emit(v)
+        else:
+            self._render()
 
     def _render(self) -> None:
-        self.lbl.setText(f"{self._v}{self._suffix}")
+        self.edit.setText(str(self._v))
         self.minus.setEnabled(self._v > self._min)
 
 
@@ -241,11 +258,14 @@ class GlassPane(QWidget):
                 if self.show_lengths:
                     text = f"{side.label}  {num(side.length, 1)}"
                 p.setPen(QColor(theme.EDGE_DARK if side.label in self.lit else theme.MUTED))
-                tw = 90 if self.show_lengths else 30
-                x = mid.x() + off.x() * (1.6 if self.show_lengths else 1) - tw / 2
-                y = mid.y() + off.y() - 10
-                x = max(0, min(x, self.width() - tw)); y = max(0, min(y, self.height() - 20))
-                p.drawText(QRectF(x, y, tw, 20), Qt.AlignCenter, text)
+                # popisek odsunout od hrany podle skutečné šířky textu (u svislých stran víc)
+                fm = p.fontMetrics()
+                tw, th = fm.horizontalAdvance(text) + 8, fm.height() + 2
+                ux, uy = d.x() / n, d.y() / n
+                cx = mid.x() + ux * (theme.px(10) + tw / 2 * abs(ux))
+                cy = mid.y() + uy * (theme.px(10) + th / 2 * abs(uy))
+                x = max(0, min(cx - tw / 2, self.width() - tw)); y = max(0, min(cy - th / 2, self.height() - th))
+                p.drawText(QRectF(x, y, tw, th), Qt.AlignCenter, text)
         p.end()
 
     def _side_at(self, pos) -> str | None:
@@ -307,7 +327,7 @@ MATERIAL_COLUMNS = [
     ("Nepr. tvar", lambda m: num(m.irregular_shape_price_m2)),
     ("Kalení", lambda m: num(m.tempered_price_m2) if m.tempered_price_m2 else "—"),
 ]
-MATERIAL_HINT = "Ceny v Kč za m²"
+MATERIAL_HINT = "Ceny v Kč za m² · vyberte materiál a rovnou pište rozměr"
 
 
 class SimpleTableModel(QAbstractTableModel):

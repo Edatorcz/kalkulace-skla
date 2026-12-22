@@ -1,12 +1,14 @@
 """Dialogy pro sestavení zakázky."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLineEdit, QCheckBox,
-                               QDialogButtonBox, QFrame, QComboBox)
+from dataclasses import replace
 
-from ..domain import (GlassMaterial, OrderMaterial, OrderOperation, input_unit, money, num,
-                      quantity_from_input)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QAbstractItemView, QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel,
+                               QLineEdit, QCheckBox, QDialogButtonBox, QFrame, QComboBox, QScrollArea)
+
+from ..domain import (ID_CUTTING, MIN_PRICE, GlassMaterial, OrderMaterial, OrderOperation, input_unit, money,
+                      num, quantity_from_input)
 from . import theme
 from .widgets import (GlassPane, NumberEdit, button, label, SimpleTableModel, FilterProxy, make_table,
                       selected_object, MATERIAL_COLUMNS)
@@ -23,46 +25,190 @@ def _title(dlg: QDialog, text: str, sub: str | None = None) -> QVBoxLayout:
 
 
 # ---------------------------------------------------------------------------
+class _UndoableItemDialog(QDialog):
+    """Okno, které mění úkony kusu skla: Hotovo = ponechat, Zrušit / zavření = vrátit (po dotazu)."""
+
+    def _snapshot(self) -> None:
+        it = self.item
+        self._snap = ([(o, o.size, o.price, o.operation) for o in it.glass_operations], list(it.glass_operations))
+
+    def _changed(self) -> bool:
+        ops, order = self._snap
+        if order != self.item.glass_operations:
+            return True
+        return any((o.size, o.price, o.operation) != (s, p, op) for o, s, p, op in ops)
+
+    def _restore(self) -> None:
+        ops, order = self._snap
+        for o, size, price, op in ops:
+            o.size, o.price, o.operation = size, price, op
+        self.item.glass_operations[:] = order
+
+    def _cancel(self) -> None:
+        self._restore()
+        super().reject()
+
+    def reject(self) -> None:   # Esc nebo křížek
+        if not self._changed():
+            return super().reject()
+        from PySide6.QtWidgets import QMessageBox
+        box = QMessageBox(self)
+        box.setWindowTitle("Neuložené změny"); box.setText("Ponechat provedené změny úkonů?")
+        keep = box.addButton("Ponechat", QMessageBox.AcceptRole)
+        drop = box.addButton("Zahodit změny", QMessageBox.DestructiveRole)
+        box.addButton("Zpět", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is keep:
+            self.accept()
+        elif box.clickedButton() is drop:
+            self._cancel()
+
+
+def selected_objects(view) -> list:
+    """Všechny vybrané řádky tabulky (v pořadí, jak jsou v tabulce)."""
+    sm = view.selectionModel()
+    if sm is None:
+        return []
+    rows = sorted(sm.selectedRows(), key=lambda i: i.row())
+    return [view.model().data(i, Qt.UserRole) for i in rows]
+
+
 class CountDialog(QDialog):
-    """Zadání množství u úkonu s cenou za jednotku."""
+    """Zadání množství u jednoho nebo více úkonů s cenou za jednotku."""
 
-    def __init__(self, op: OrderOperation, parent=None):
+    def __init__(self, ops, parent=None):
         super().__init__(parent)
+        ops = ops if isinstance(ops, list) else [ops]
+        self.ops = ops
         self.setWindowTitle("Množství")
-        self.op = op
-        self.quantity = 0.0
-        u = input_unit(op.unit)
-        lay = _title(self, op.operation.operation.strip(), f"{num(op.operation.price_per_unit, 3)} Kč / {op.unit}")
-        row = QHBoxLayout()
-        self.edit = NumberEdit("0"); self.edit.setFixedWidth(theme.px(120))
-        row.addWidget(label(f"Počet / velikost ({u})")); row.addWidget(self.edit); row.addStretch()
+        self.quantities: dict[int, float] = {}
+        if len(ops) == 1:
+            op = ops[0]
+            lay = _title(self, op.operation.operation.strip(), f"{num(op.operation.price_per_unit, 3)} Kč / {op.unit}")
+        else:
+            lay = _title(self, "Množství úkonů", "Zadejte množství u každého úkonu. Prázdné pole = úkon se nepřidá.")
+        grid = QGridLayout(); grid.setHorizontalSpacing(10); grid.setVerticalSpacing(6)
+        self.edits: list[tuple[OrderOperation, NumberEdit, QLabel]] = []
+        for r, op in enumerate(ops):
+            u = input_unit(op.unit)
+            e = NumberEdit("0"); e.setFixedWidth(theme.px(110))
+            pv = label("", "muted")
+            name = op.operation.operation.strip() if len(ops) > 1 else "Počet / velikost"
+            grid.addWidget(label(name), r, 0)
+            grid.addWidget(e, r, 1)
+            grid.addWidget(label(u, "muted"), r, 2)
+            grid.addWidget(pv, r, 3)
+            e.valueChanged.connect(lambda _v: self._update())
+            self.edits.append((op, e, pv))
+        grid.setColumnStretch(3, 1)
+        grid.setColumnMinimumWidth(3, theme.px(190))
+        lay.addLayout(grid)
+        row = QHBoxLayout(); row.addStretch()
+        self.ok = button("Přidat úkon" if len(ops) == 1 else "Přidat úkony", "primary"); cancel = button("Zrušit")
+        cancel.setAutoDefault(False); self.ok.setDefault(True)
+        row.addWidget(cancel); row.addWidget(self.ok)
         lay.addLayout(row)
-        self.preview = label("", "muted"); lay.addWidget(self.preview)
-        bb = QDialogButtonBox()
-        self.ok = button("Přidat úkon", "primary"); cancel = button("Zrušit")
-        bb.addButton(cancel, QDialogButtonBox.RejectRole); bb.addButton(self.ok, QDialogButtonBox.AcceptRole)
-        lay.addWidget(bb)
-        self.edit.valueChanged.connect(self._update)
-        bb.rejected.connect(self.reject); self.ok.clicked.connect(self.accept)
-        self._update(None)
-        self.edit.setFocus()
+        cancel.clicked.connect(self.reject); self.ok.clicked.connect(self.accept)
+        self.setMinimumWidth(theme.px(520))
+        self._update()
+        self.edits[0][1].setFocus()
 
-    def _update(self, v) -> None:
-        v = v or 0
-        self.quantity = quantity_from_input(self.op.unit, v)
-        self.ok.setEnabled(v != 0)
-        self.preview.setText(f"= {num(self.quantity, 3)} {self.op.unit} · {money(self.quantity * self.op.operation.price_per_unit)}" if v else "")
+    @property
+    def quantity(self) -> float:
+        """Množství prvního úkonu (pro jednoduché použití)."""
+        return self.quantities.get(0, 0.0)
+
+    def _update(self) -> None:
+        self.quantities = {}
+        for i, (op, e, pv) in enumerate(self.edits):
+            v = e.value() or 0
+            if v:
+                q = quantity_from_input(op.unit, v)
+                self.quantities[i] = q
+                pv.setText(f"= {num(q, 3)} {op.unit} · {money(q * op.operation.price_per_unit)}")
+            else:
+                pv.setText("")
+        self.ok.setEnabled(bool(self.quantities))
+
+
+class EditOperationDialog(QDialog):
+    """Úprava už přidaného úkonu – množství a cena za jednotku, cena se hned přepočítá."""
+
+    def __init__(self, op: OrderOperation, item: OrderMaterial, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Upravit úkon")
+        self.op, self.item = op, item
+        lay = _title(self, op.operation.operation.strip(), "Změna se projeví jen v této zakázce, ceník zůstane beze změny.")
+        grid = QGridLayout(); grid.setHorizontalSpacing(10); grid.setVerticalSpacing(8)
+        self.u = input_unit(op.unit)
+        shown = op.size / 10.0 if op.unit.strip().upper() == "MM" else op.size
+        self.qty = NumberEdit("0"); self.qty.setFixedWidth(theme.px(120)); self.qty.set_value(shown)
+        self.ppu = NumberEdit("0"); self.ppu.setFixedWidth(theme.px(120)); self.ppu.set_value(op.operation.price_per_unit)
+        grid.addWidget(label("Množství"), 0, 0); grid.addWidget(self.qty, 0, 1); grid.addWidget(label(self.u, "muted"), 0, 2)
+        grid.addWidget(label("Cena za jednotku"), 1, 0); grid.addWidget(self.ppu, 1, 1)
+        grid.addWidget(label(f"Kč / {op.unit}", "muted"), 1, 2)
+        grid.setColumnStretch(3, 1)
+        lay.addLayout(grid)
+        self.preview = label("", "price"); lay.addWidget(self.preview)
+        self.note = label("", "muted"); self.note.setWordWrap(True); lay.addWidget(self.note)
+        row = QHBoxLayout(); row.addStretch()
+        self.ok = button("Uložit změnu", "primary"); cancel = button("Zrušit")
+        cancel.setAutoDefault(False); self.ok.setDefault(True)
+        row.addWidget(cancel); row.addWidget(self.ok)
+        lay.addLayout(row)
+        cancel.clicked.connect(self.reject); self.ok.clicked.connect(self._save)
+        self.setMinimumWidth(theme.px(460))
+        self.qty.valueChanged.connect(lambda _: self._update())
+        self.ppu.valueChanged.connect(lambda _: self._update())
+        self._update()
+        self.qty.setFocus(); self.qty.selectAll()
+
+    def _values(self):
+        q, p = self.qty.value(), self.ppu.value()
+        if q is None or p is None or q <= 0 or p < 0:
+            return None
+        return quantity_from_input(self.op.unit, q), p
+
+    def _price(self, qty: float, ppu: float) -> float:
+        price = qty * ppu
+        if self.op.operation.id == ID_CUTTING and not self.item.is_small:
+            price = max(price, MIN_PRICE)
+        return price
+
+    def _update(self) -> None:
+        v = self._values()
+        self.ok.setEnabled(v is not None)
+        if v is None:
+            self.preview.setText("Zadejte množství a cenu."); self.note.setText(""); return
+        q, p = v
+        price = self._price(q, p)
+        self.preview.setText(f"Cena úkonu: {money(price)}")
+        self.note.setText("Řezání má minimální cenu 50 Kč." if price > q * p + 1e-9 else "")
+
+    def _save(self) -> None:
+        v = self._values()
+        if v is None:
+            return
+        q, p = v
+        op = self.op
+        op.size = q
+        op.operation = replace(op.operation, price_per_unit=p)   # kopie – ceník se nemění
+        if op.is_final_price:
+            op.price = self._price(q, p)
+        self.item._rebalance_edges()
+        self.accept()
 
 
 # ---------------------------------------------------------------------------
-class OperationsDialog(QDialog):
+class OperationsDialog(_UndoableItemDialog):
     """Výběr úkonů k jednomu kusu skla (původní okno AddOperation)."""
 
     def __init__(self, item: OrderMaterial, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Úkony")
-        self.resize(theme.size(940, 560))
+        self.resize(theme.size(980, 580))
         self.item = item
+        self._snapshot()
         m = item.glass_material
         lay = _title(self, f"Úkony – {m.material.strip()} {num(m.thickness)} mm",
                      f"Plocha {num(item.size, 4)} m²" + (f" · {item.side_label} cm" if item.has_sides else ""))
@@ -71,6 +217,7 @@ class OperationsDialog(QDialog):
         left = QVBoxLayout()
         left.addWidget(label("Nabídka úkonů", "h2"))
         self.search = QLineEdit(); self.search.setPlaceholderText("Hledat úkon…")
+        self.search.setClearButtonEnabled(True)
         left.addWidget(self.search)
         self.src_model = SimpleTableModel([
             ("Úkon", lambda o: o.operation.operation.strip()),
@@ -80,9 +227,15 @@ class OperationsDialog(QDialog):
         ], item.possible_operations, numeric_from=2)
         self.src_proxy = FilterProxy(); self.src_proxy.setSourceModel(self.src_model)
         self.src = make_table(self.src_proxy, 0)
+        self.src.setSelectionMode(QAbstractItemView.MultiSelection)   # klik = přidat do výběru
         left.addWidget(self.src)
+        srow = QHBoxLayout()
+        srow.addWidget(label("Kliknutím vyberete i víc úkonů najednou.", "muted"))
+        srow.addStretch()
+        self.clear_sel = button("Zrušit výběr", "ghost")
         self.add_btn = button("Přidat úkon", "primary")
-        left.addWidget(self.add_btn, alignment=Qt.AlignRight)
+        srow.addWidget(self.clear_sel); srow.addWidget(self.add_btn)
+        left.addLayout(srow)
         cols.addLayout(left, 5)
 
         right = QVBoxLayout()
@@ -93,40 +246,82 @@ class OperationsDialog(QDialog):
             ("Cena", lambda o: money(o.total)),
         ], [], numeric_from=1)
         self.dst = make_table(self.dst_model, 0)
+        self.dst.setToolTip("Dvojklikem úkon upravíte")
         right.addWidget(self.dst)
         foot = QHBoxLayout()
         self.sum_lbl = label("", "price")
+        self.edit_btn = button("Upravit…", "ghost", "Změnit množství nebo cenu vybraného úkonu")
         self.del_btn = button("Odebrat", "danger")
-        foot.addWidget(self.sum_lbl); foot.addStretch(); foot.addWidget(self.del_btn)
+        foot.addWidget(self.sum_lbl); foot.addStretch(); foot.addWidget(self.edit_btn); foot.addWidget(self.del_btn)
         right.addLayout(foot)
         cols.addLayout(right, 4)
         lay.addLayout(cols)
 
-        close = button("Hotovo"); close.clicked.connect(self.accept)
-        lay.addWidget(close, alignment=Qt.AlignRight)
+        bottom = QHBoxLayout(); bottom.addStretch()
+        cancel = button("Zrušit", None, "Zavřít a vrátit úkony do stavu před otevřením okna")
+        close = button("Hotovo", "primary")
+        cancel.setAutoDefault(False); close.setAutoDefault(False)
+        cancel.clicked.connect(self._cancel); close.clicked.connect(self.accept)
+        bottom.addWidget(cancel); bottom.addWidget(close)
+        lay.addLayout(bottom)
 
         self.search.textChanged.connect(lambda t: self.src_proxy.set_filter(t))
         self.add_btn.clicked.connect(self._add)
-        self.src.doubleClicked.connect(lambda _: self._add())
+        self.clear_sel.clicked.connect(self.src.clearSelection)
+        self.src.doubleClicked.connect(self._add_one)
+        self.src.selectionModel().selectionChanged.connect(lambda *_: self._sel_changed())
         self.del_btn.clicked.connect(self._delete)
+        self.edit_btn.clicked.connect(self._edit)
+        self.dst.doubleClicked.connect(lambda _: self._edit())
+        self.dst.selectionModel().currentChanged.connect(lambda *_: self._refresh_buttons())
         self._refresh()
+        self._sel_changed()
+
+    def _sel_changed(self) -> None:
+        n = len(selected_objects(self.src))
+        self.add_btn.setText(f"Přidat {n} úkony" if 1 < n < 5 else f"Přidat {n} úkonů" if n >= 5 else "Přidat úkon")
+        self.add_btn.setEnabled(n > 0)
+        self.clear_sel.setVisible(n > 1)
 
     def _refresh(self) -> None:
         self.dst_model.set_rows(self.item.glass_operations)
         self.sum_lbl.setText(f"Úkony za kus: {money(sum(o.total for o in self.item.glass_operations))}")
+        self._refresh_buttons()
+
+    def _refresh_buttons(self) -> None:
+        cur = selected_object(self.dst)
         self.del_btn.setEnabled(bool(self.item.glass_operations))
+        self.edit_btn.setEnabled(cur is not None and not cur.is_edge_balance)
+
+    def _add_ops(self, ops: list[OrderOperation]) -> None:
+        fixed = [o for o in ops if o.is_final_price]
+        counted = [o for o in ops if not o.is_final_price]
+        for op in fixed:
+            self.item.add_from_catalogue(op)
+        if counted:
+            dlg = CountDialog(counted, self)
+            if dlg.exec() == QDialog.Accepted:
+                for i, q in dlg.quantities.items():
+                    self.item.add_from_catalogue(counted[i], q)
+        self.src.clearSelection()
+        self._refresh()
 
     def _add(self) -> None:
-        op = selected_object(self.src)
-        if op is None:
+        ops = selected_objects(self.src)
+        if ops:
+            self._add_ops(ops)
+
+    def _add_one(self, index) -> None:
+        op = self.src.model().data(index, Qt.UserRole)
+        if op is not None:
+            self._add_ops([op])
+
+    def _edit(self) -> None:
+        op = selected_object(self.dst)
+        if op is None or op.is_edge_balance:
             return
-        if op.is_final_price:
-            self.item.add_from_catalogue(op)
-        else:
-            dlg = CountDialog(op, self)
-            if dlg.exec() == QDialog.Accepted and dlg.quantity:
-                self.item.add_from_catalogue(op, dlg.quantity)
-        self._refresh()
+        if EditOperationDialog(op, self.item, self).exec() == QDialog.Accepted:
+            self._refresh()
 
     def _delete(self) -> None:
         op = selected_object(self.dst)
@@ -138,14 +333,15 @@ class OperationsDialog(QDialog):
 
 
 # ---------------------------------------------------------------------------
-class EdgeDialog(QDialog):
+class EdgeDialog(_UndoableItemDialog):
     """Opracování hran po stranách (původně "HranoHrátky")."""
 
     def __init__(self, item: OrderMaterial, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Hrany")
-        self.resize(theme.size(820, 470))
+        self.resize(theme.size(860, 540))
         self.item = item
+        self._snapshot()
         self.edges = item.edge_catalogue()
         lay = _title(self, "Opracování hran",
                      "Vyberte úkon a klikněte na hrany v nákresu, nebo je zaškrtněte vpravo.")
@@ -177,12 +373,19 @@ class EdgeDialog(QDialog):
         right.addWidget(self.all)
         right.addSpacing(8)
         self.summary = label("", "muted"); self.summary.setWordWrap(True)
-        right.addWidget(self.summary)
-        right.addStretch()
+        self.summary.setAlignment(Qt.AlignTop | Qt.AlignLeft)
+        sa = QScrollArea(); sa.setWidgetResizable(True); sa.setFrameShape(QFrame.NoFrame)
+        sa.setWidget(self.summary); sa.setStyleSheet("QScrollArea { background: transparent; }")
+        sa.viewport().setAutoFillBackground(False); self.summary.setAutoFillBackground(False)
+        right.addWidget(sa, 1)
         body.addLayout(right, 3)
         lay.addLayout(body)
-        done = button("Hotovo", "primary"); done.clicked.connect(self.accept)
-        lay.addWidget(done, alignment=Qt.AlignRight)
+        bottom = QHBoxLayout(); bottom.addStretch()
+        cancel = button("Zrušit", None, "Zavřít a vrátit hrany do stavu před otevřením okna")
+        done = button("Hotovo", "primary")
+        cancel.clicked.connect(self._cancel); done.clicked.connect(self.accept)
+        bottom.addWidget(cancel); bottom.addWidget(done)
+        lay.addLayout(bottom)
 
         self.combo.currentIndexChanged.connect(lambda _: self._sync())
         if not self.edges:
